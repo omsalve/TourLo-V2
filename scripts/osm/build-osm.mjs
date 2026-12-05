@@ -199,3 +199,40 @@ for (const r of roads) {
     for (const d of offs) for (const run of G.clip(G.offset(r.pts, d), gridMark, r.idx)) L.markings.push(...G.dashes(run, 3, 6));
   }
 }
+// junction zebras + stop lines
+const roadsAtNode = new Map();
+for (const r of roads) r.nodes.forEach((id) => { if ((arms.get(id) || 0) >= 3) { if (!roadsAtNode.has(id)) roadsAtNode.set(id, []); roadsAtNode.get(id).push(r); } });
+const zebras = [];
+function walk(pts, from, dir, distAlong) {
+  let i = from, left = distAlong;
+  while (true) {
+    const j = i + dir; if (j < 0 || j >= pts.length) return null;
+    const d = G.dist(pts[i], pts[j]);
+    if (d >= left) { const u = [(pts[j][0] - pts[i][0]) / d, (pts[j][1] - pts[i][1]) / d]; return [[pts[i][0] + u[0] * left, pts[i][1] + u[1] * left], u]; }
+    left -= d; i = j;
+  }
+}
+for (const [nodeId, rs] of roadsAtNode) {
+  for (const r of rs) {
+    if (!r.core || r.w < 7 || r.cls === "living_street") continue;
+    const k = r.nodes.indexOf(nodeId); if (k < 0) continue;
+    const others = rs.filter((o) => o !== r);
+    if (!others.length) continue;
+    const clear = Math.max(...others.map((o) => o.w / 2 + Math.max(o.fpL, o.fpR) * 0.5)) + 2.5;
+    for (const dir of [1, -1]) {
+      const at = walk(r.pts, k, dir, clear); if (!at) continue;
+      const tail = walk(r.pts, k, dir, clear + 6); if (!tail) continue;
+      const [c, u] = at, n = [-u[1], u[0]], half = r.w / 2;
+      for (let s = -half + 0.6; s < half - 0.4; s += 1.1) {
+        const q0 = [c[0] + n[0] * s, c[1] + n[1] * s], q1 = [c[0] + n[0] * (s + 0.5), c[1] + n[1] * (s + 0.5)];
+        const a = [q0[0] - u[0] * 1.5, q0[1] - u[1] * 1.5], b = [q0[0] + u[0] * 1.5, q0[1] + u[1] * 1.5];
+        const a2 = [q1[0] - u[0] * 1.5, q1[1] - u[1] * 1.5], b2 = [q1[0] + u[0] * 1.5, q1[1] + u[1] * 1.5];
+        L.zebra.push([a, b, b2, a2, a]);
+      }
+      const s0 = [c[0] + u[0] * 2.6 + n[0] * half, c[1] + u[1] * 2.6 + n[1] * half], s1 = [c[0] + u[0] * 2.6 - n[0] * half, c[1] + u[1] * 2.6 - n[1] * half];
+      L.markings.push([s0, s1]);
+      zebras.push({ r, c, n });
+    }
+  }
+}
+log(`roads: ${roadWays.length} ways -> ${roads.length} chains, ${zebras.length} zebra crossings`);
