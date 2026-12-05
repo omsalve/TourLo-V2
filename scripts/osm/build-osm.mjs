@@ -236,3 +236,8 @@ for (const [nodeId, rs] of roadsAtNode) {
   }
 }
 log(`roads: ${roadWays.length} ways -> ${roads.length} chains, ${zebras.length} zebra crossings`);
+
+// ---------------------------------------------------------------- paths, rail, parks
+const pathWays = ways.filter((w) => w.tags?.highway && C.PATH_CLASSES.has(w.tags.highway) && P([w.geometry[0]]).some((p) => Math.hypot(p[0], p[1]) < C.GRAPH_RADIUS));
+for (const w of pathWays) for (const run of G.clipToRect(P(w.geometry), RECT)) L.paths.push(...G.dashes(run, 2, 2));
+for (const w of ways.filter((w) => /^(rail|light_rail|subway)$/.test(w.tags?.railway || ""))) L.rail.push(...G.clipToRect(P(w.geometry), RECT));
