@@ -499,3 +499,105 @@ for (const lm of placements.landmarks) {
   routes.push({ to: lm.id, pts });
 }
 log(`pedestrian graph: ${gNodes.length} nodes; routes: ${routes.length}/${placements.landmarks.length}`);
+
+// ---------------------------------------------------------------- pack (world shift so the hero plot centre is the origin)
+const O = heroPos;
+const X = (p) => +(p[0] - O[0]).toFixed(2), Z = (p) => +(-(p[1] - O[1])).toFixed(2);
+const views = {}, chunks = []; let byteOffset = 0;
+function addView(name, arr, type, itemSize, extra = {}) {
+  const ta = type === "f32" ? Float32Array.from(arr) : Uint32Array.from(arr);
+  views[name] = { type, byteOffset, length: ta.length, itemSize, ...extra };
+  chunks.push(Buffer.from(ta.buffer)); byteOffset += ta.byteLength;
+}
+const segs2D = (runs) => { const out = []; for (const r0 of runs) { const r = r0.length > 2 ? G.simplify(r0, 0.08) : r0; for (let i = 1; i < r.length; i++) out.push(X(r[i - 1]), Z(r[i - 1]), X(r[i]), Z(r[i])); } return out; };
+const LAYER_Y = { kerb: 0.06, kerbMinor: 0.06, footpath: 0.05, markings: 0.05, zebra: 0.05, paths: 0.04, rail: 0.08, parks: 0.03, coast: 0.1, contours: 0.02, kerbFar: 0.06, roadsFar: 0.05 };
+for (const [k, runs] of Object.entries(L)) if (runs.length) addView("lines_" + k, segs2D(runs), "f32", 2, { y: LAYER_Y[k] });
+// road surface fill
+{
+  const pos = [], idx = [];
+  for (const r of roads) if (r.core) for (const q of band(r, 0, 0)) { const b = pos.length / 3; for (const p of q) pos.push(X(p), 0.01, Z(p)); idx.push(b, b + 1, b + 2, b, b + 2, b + 3); }
+  addView("fill_roads_pos", pos, "f32", 3); addView("fill_roads_idx", idx, "u32", 1);
+}
+// land/sea mask (run-length encoded, row 0 = north edge of rect)
+if (mask) addView("mask_water", mask.runs, "u32", 2, { w: mask.w, h: mask.h });
+// sea link
+if (seaLink.lines.length) {
+  const out = []; for (let i = 0; i < seaLink.lines.length; i += 2) { const [a, ya] = seaLink.lines[i], [b, yb] = seaLink.lines[i + 1]; out.push(X(a), ya, Z(a), X(b), yb, Z(b)); }
+  addView("lines_seaLink", out, "f32", 3);
+  const fp = []; for (let i = 0; i < seaLink.fillPos.length; i += 3) fp.push(X([seaLink.fillPos[i], 0]), seaLink.fillPos[i + 1], Z([0, seaLink.fillPos[i + 2]]));
+  addView("fill_seaLink_pos", fp, "f32", 3); addView("fill_seaLink_idx", seaLink.fillIdx, "u32", 1);
+}
+// outer city buildings: plan footprints on the ground (roof outlines without walls float at low angles)
+{
+  const lines = [];
+  const hashF = (id) => { let h = 2166136261; for (const ch of String(id)) h = Math.imul(h ^ ch.charCodeAt(0), 16777619); return ((h >>> 0) % 1000) / 1000; };
+  for (const b of cityFar) {
+    const ring = b.ring.filter((p, i, a) => G.dist(p, a[(i + 1) % a.length]) > 0.6);
+    if (ring.length < 3) continue;
+    const t = b.tags; let h = parseFloat(t.height);
+    if (!isFinite(h)) { const lv = parseFloat(t["building:levels"]); h = isFinite(lv) ? lv * C.LEVEL_HEIGHT + 1.5 : C.DEFAULT_BUILDING_HEIGHT[0] + hashF(b.id) * (C.DEFAULT_BUILDING_HEIGHT[1] - C.DEFAULT_BUILDING_HEIGHT[0]); }
+    h = +Math.max(3, Math.min(h, 260)).toFixed(1);
+    void h; // height kept for a future low-poly LOD
+    for (let i = 0; i < ring.length; i++) { const a = ring[i], c = ring[(i + 1) % ring.length]; lines.push(X(a), 0.04, Z(a), X(c), 0.04, Z(c)); }
+  }
+  addView("lines_buildingsFar", lines, "f32", 3);
+}
+// buildings: walls + roofs (fill) and outlines (lines)
+{
+  const pos = [], idx = [], lines = [];
+  const hash = (id) => { let h = 2166136261; for (const ch of String(id)) h = Math.imul(h ^ ch.charCodeAt(0), 16777619); return ((h >>> 0) % 1000) / 1000; };
+  for (const b of cityCore) {
+    let ring = b.ring.filter((p, i, a) => G.dist(p, a[(i + 1) % a.length]) > 0.2);
+    if (ring.length < 3) continue;
+    if (G.signedArea(ring) < 0) ring = ring.reverse();
+    const t = b.tags; let h = parseFloat(t.height);
+    if (!isFinite(h)) { const lv = parseFloat(t["building:levels"]); h = isFinite(lv) ? lv * C.LEVEL_HEIGHT + 1.5 : C.DEFAULT_BUILDING_HEIGHT[0] + hash(b.id) * (C.DEFAULT_BUILDING_HEIGHT[1] - C.DEFAULT_BUILDING_HEIGHT[0]); }
+    h = Math.max(3, Math.min(h, 180));
+    const n = ring.length, base = pos.length / 3;
+    for (const p of ring) pos.push(X(p), 0, Z(p));
+    for (const p of ring) pos.push(X(p), +h.toFixed(2), Z(p));
+    for (let i = 0; i < n; i++) { const j = (i + 1) % n; idx.push(base + i, base + j, base + n + j, base + i, base + n + j, base + n + i); }
+    const roof = earcut(ring.flatMap((p) => [p[0], p[1]])); for (const v of roof) idx.push(base + n + v);
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n, a = ring[i], c = ring[j];
+      lines.push(X(a), h, Z(a), X(c), h, Z(c)); // roof outline
+      lines.push(X(a), 0.02, Z(a), X(c), 0.02, Z(c)); // footprint
+      const prev = ring[(i - 1 + n) % n];
+      const u = [a[0] - prev[0], a[1] - prev[1]], v = [c[0] - a[0], c[1] - a[1]];
+      const turn = Math.acos(Math.max(-1, Math.min(1, (u[0] * v[0] + u[1] * v[1]) / ((Math.hypot(...u) * Math.hypot(...v)) || 1))));
+      if (turn > (30 * Math.PI) / 180) lines.push(X(a), 0, Z(a), X(a), h, Z(a)); // corner edge
+    }
+  }
+  addView("fill_buildings_pos", pos, "f32", 3); addView("fill_buildings_idx", idx, "u32", 1);
+  addView("lines_buildings", lines, "f32", 3);
+}
+// graph
+addView("graph_nodes", gNodes.flatMap((p) => [X(p), Z(p)]), "f32", 2);
+addView("graph_edges", gAdj.flatMap((m, i) => [...m.keys()].filter((j) => j > i).flatMap((j) => [i, j])), "u32", 2);
+
+const T = (p, y = 0) => [X(p), y, Z(p)];
+const manifest = {
+  version: 1, source: "openstreetmap", attribution: "© OpenStreetMap contributors (ODbL)",
+  generatedAt: new Date().toISOString(), anchor: { lat: C.HERO.lat, lon: C.HERO.lon }, bbox: C.BBOX,
+  rect: { x0: X([RECT.x0, 0]), x1: X([RECT.x1, 0]), z0: Z([0, RECT.y1]), z1: Z([0, RECT.y0]) },
+  coords: "three.js world, metres: x = east, y = up, z = south. Origin = hero plot centre.",
+  coreRadius: C.CORE_RADIUS,
+  seaLinkLabel: seaLink.label ? T(seaLink.label[0], seaLink.label[1]) : null,
+  placements: {
+    hero: { model: "tourlo_hero_v01.glb", position: T(heroOrigin), rotationY: heroTheta, entrance: T(heroStart), gate: T(heroGate) },
+    landmarks: placements.landmarks.map((l) => ({ id: l.id, model: l.model, category: l.category, position: T(l.origin), rotationY: l.theta, entrance: T(l.entrance), placedBy: l.how, approximate: l.approx })),
+  },
+  routes: routes.map((r) => {
+    const pts = r.pts.map((p) => T(p, 0.35)), cum = [0];
+    for (let i = 1; i < pts.length; i++) cum.push(+(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][2] - pts[i - 1][2])).toFixed(2));
+    return { from: "hero", to: r.to, lengthM: cum[cum.length - 1], points: pts, cumulativeM: cum };
+  }),
+  counts: { roads: roads.length, buildings: city.length, buildingsDetailed: cityCore.length, zebras: zebras.length, graphNodes: gNodes.length, routes: routes.length },
+  flags, bin: path.basename(C.OUT_FILE).replace(/\.json$/, ".bin"), views,
+};
+const outJson = path.join(ROOT, C.OUT_FILE), outBin = outJson.replace(/\.json$/, ".bin");
+fs.mkdirSync(path.dirname(outJson), { recursive: true });
+fs.writeFileSync(outBin, Buffer.concat(chunks));
+fs.writeFileSync(outJson, JSON.stringify(manifest));
+log(`wrote ${path.relative(ROOT, outJson)} (${(fs.statSync(outJson).size / 1024).toFixed(0)} KB) + .bin (${(byteOffset / 1024 / 1024).toFixed(2)} MB)`);
+if (flags.length) { log("CHECK THESE:"); for (const f of flags) log("  - " + f); }
