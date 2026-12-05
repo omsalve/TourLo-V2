@@ -403,3 +403,45 @@ if (coastSegs.size) {
   mask = { w: W, h: H, runs };
   log(`land/sea mask ${W}x${H}, ${((100 * seaPx) / (W * H)).toFixed(0)}% sea`);
 } else flags.push("sea: no coastline in the downloaded area");
+
+// ---------------------------------------------------------------- Bandra-Worli Sea Link (procedural blueprint)
+const seaLink = { lines: [], fillPos: [], fillIdx: [], label: null };
+{
+  const sl = ways.filter((w) => w.tags?.highway && C.SEA_LINK.match.test(w.tags.name || "")).map((w) => P(w.geometry));
+  if (sl.length) {
+    // longest chain = one carriageway; centreline is good enough at this scale
+    let chain = sl.sort((a, b) => G.len(b) - G.len(a))[0];
+    if (chain[0][1] > chain[chain.length - 1][1]) chain = [...chain].reverse(); // south (Worli) -> north (Bandra)
+    chain = G.resample(G.simplify(chain, 2), 20);
+    const S = C.SEA_LINK, H = S.deckHeight, hw = S.deckHalfWidth;
+    const cum = [0]; for (let i = 1; i < chain.length; i++) cum.push(cum[i - 1] + G.dist(chain[i - 1], chain[i]));
+    const total = cum[cum.length - 1];
+    const at = (d) => { let i = cum.findIndex((c) => c >= d); if (i <= 0) i = 1; const t = (d - cum[i - 1]) / (cum[i] - cum[i - 1] || 1); const a = chain[i - 1], b = chain[i]; const u = [(b[0] - a[0]) / G.dist(a, b), (b[1] - a[1]) / G.dist(a, b)]; return [[a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], u]; };
+    const Lft = G.offset(chain, hw), Rgt = G.offset(chain, -hw);
+    for (let i = 1; i < chain.length; i++) {
+      seaLink.lines.push([Lft[i - 1], H], [Lft[i], H], [Rgt[i - 1], H], [Rgt[i], H]);
+      const b = seaLink.fillPos.length / 3;
+      for (const p of [Lft[i - 1], Lft[i], Rgt[i], Rgt[i - 1]]) seaLink.fillPos.push(p[0], H - 0.2, p[1]);
+      seaLink.fillIdx.push(b, b + 1, b + 2, b, b + 2, b + 3);
+    }
+    for (let d = 0; d <= total; d += 60) { const [c, u] = at(d), n = [-u[1], u[0]]; // piers
+      for (const s2 of [hw * 0.6, -hw * 0.6]) seaLink.lines.push([[c[0] + n[0] * s2, c[1] + n[1] * s2], 0], [[c[0] + n[0] * s2, c[1] + n[1] * s2], H]); }
+    for (const t of S.towers) {
+      const [c, u] = at(total * t.at), n = [-u[1], u[0]];
+      const P2 = (s2, along = 0) => [c[0] + n[0] * s2 + u[0] * along, c[1] + n[1] * s2 + u[1] * along];
+      const fork = t.height * 0.55;
+      // inverted-Y pylon: two legs from the deck edges meet, then one mast
+      seaLink.lines.push([P2(hw + 2), 0], [P2(0), fork], [P2(-hw - 2), 0], [P2(0), fork], [P2(0), fork], [P2(0), t.height]);
+      seaLink.lines.push([P2(hw + 2), H], [P2(-hw - 2), H]); // cross-beam under the deck
+      // fanned stay cables, both directions, both edges
+      const nC = 9;
+      for (let k = 1; k <= nC; k++) {
+        const z = fork + ((t.height - fork) * k) / (nC + 1), dAlong = (t.spanEachSide * k) / nC;
+        for (const dir of [1, -1]) for (const side of [hw * 0.85, -hw * 0.85])
+          seaLink.lines.push([P2(0), z], [P2(side, dir * dAlong), H]);
+      }
+      if (!seaLink.label || t.height > seaLink.label[1]) seaLink.label = [P2(0), t.height + 12];
+    }
+    log(`sea link: ${Math.round(total)} m, ${S.towers.length} towers`);
+  } else flags.push("sea link: not found in OSM data (name match " + C.SEA_LINK.match + ")");
+}
