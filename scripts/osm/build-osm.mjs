@@ -305,3 +305,43 @@ for (const lm of C.LANDMARKS) {
   placements.landmarks.push({ id: lm.id, model: lm.model, category: lm.category, origin, theta, how, approx: how === "fallback" && lm.fallback.approx, entrance: (() => { const e = G.rot(info.entrance, theta); return [origin[0] + e[0], origin[1] + e[1]]; })() });
   log(`landmark ${lm.id}: ${how}`);
 }
+
+// ---------------------------------------------------------------- hero placement
+const buildings = [];
+for (const p of polys) {
+  if (!p.tags.building || removedPolyIds.has(p.id)) continue;
+  const ctr = G.centroid(p.ring);
+  if (!inRect(ctr) || area(p.ring) < 20) continue;
+  buildings.push({ ...p, ctr });
+}
+const faceRoads = roads.filter((r) => C.HERO.faceRoad.test(r.name));
+if (!faceRoads.length) flags.push("hero: no road matching HERO.faceRoad found, faced the nearest major road instead");
+const nearFace = (p) => { let best = [Infinity, null]; for (const r of (faceRoads.length ? faceRoads : roads.filter((r) => r.tier === "major"))) { const [d, q] = G.nearestOnPolyline(p, r.pts); if (d < best[0]) best = [d, q, r]; } return best; };
+let heroPos = [0, 0];
+const near = buildings.filter((b) => G.dist(b.ctr, [0, 0]) < 140).sort((a, b) => G.dist(a.ctr, [0, 0]) - G.dist(b.ctr, [0, 0]));
+if (near.length) heroPos = near[0].ctr; else flags.push("hero: no OSM building near HERO anchor, placed at the anchor");
+let [dRoad, rp, rroad] = nearFace(heroPos);
+let heroTheta = 0;
+if (rp) {
+  let f = [rp[0] - heroPos[0], rp[1] - heroPos[1]]; const Lf = Math.hypot(...f) || 1; f = [f[0] / Lf, f[1] / Lf];
+  heroTheta = Math.atan2(-f[1], -f[0]); // model front is -x
+  const minGap = C.HERO.plot.halfW + 7 + rroad.w / 2 + Math.max(rroad.fpL, rroad.fpR) + 2; // plot centre is 7 m east of model origin
+  if (dRoad < minGap) heroPos = [heroPos[0] - f[0] * (minGap - dRoad), heroPos[1] - f[1] * (minGap - dRoad)];
+}
+const hc = G.rot(MODEL_INFO.hero.center, heroTheta);
+const heroOrigin = [heroPos[0] - hc[0], heroPos[1] - hc[1]];
+clearBoxes.push(orientedBox(heroOrigin, heroTheta, MODEL_INFO.hero.bbox));
+const heroLocal = (p) => { const q = G.rot(p, heroTheta); return [heroOrigin[0] + q[0], heroOrigin[1] + q[1]]; };
+const keepBuilding = (b) => !clearBoxes.some((box) => G.pointInPoly(b.ctr, box) || b.ring.some((p) => G.pointInPoly(p, box)) || box.some((p) => G.pointInPoly(p, b.ring)));
+const city = buildings.filter(keepBuilding);
+const cityCore = city.filter((b) => inCore(b.ctr));
+const cityFar = city.filter((b) => !inCore(b.ctr) && area(b.ring) >= C.OUTER_MIN_BUILDING_AREA);
+log(`buildings: ${buildings.length} in area, ${buildings.length - city.length} cleared for hero/landmarks; ${cityCore.length} full detail, ${cityFar.length} outline`);
+
+// parks (skip the stadium we replaced)
+for (const p of polys) {
+  const t = p.tags;
+  if (removedPolyIds.has(p.id) || !(/^(park|pitch|garden|stadium)$/.test(t.leisure || "") || /^(grass|recreation_ground)$/.test(t.landuse || ""))) continue;
+  if (!inRect(G.centroid(p.ring)) || clearBoxes.some((b) => G.pointInPoly(G.centroid(p.ring), b))) continue;
+  L.parks.push([...p.ring, p.ring[0]]);
+}
