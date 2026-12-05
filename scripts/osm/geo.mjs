@@ -84,3 +84,89 @@ export function dashes(run, on, off) {
   }
   return out;
 }
+export function signedArea(poly) {
+  let a = 0; for (let i = 0; i < poly.length; i++) { const p = poly[i], q = poly[(i + 1) % poly.length]; a += p[0] * q[1] - q[0] * p[1]; }
+  return a / 2;
+}
+export function centroid(poly) {
+  let a = 0, cx = 0, cy = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const p = poly[i], q = poly[(i + 1) % poly.length], f = p[0] * q[1] - q[0] * p[1];
+    a += f; cx += (p[0] + q[0]) * f; cy += (p[1] + q[1]) * f;
+  }
+  if (Math.abs(a) < 1e-9) return [poly.reduce((s, p) => s + p[0], 0) / poly.length, poly.reduce((s, p) => s + p[1], 0) / poly.length];
+  return [cx / (3 * a), cy / (3 * a)];
+}
+export function pointInPoly(p, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j];
+    if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1] + 1e-12) + a[0]) inside = !inside;
+  }
+  return inside;
+}
+export function nearestOnPolyline(p, pts) {
+  let best = [Infinity, null, 0];
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i], dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy || 1e-9;
+    const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2));
+    const q = [a[0] + dx * t, a[1] + dy * t], d = dist(p, q);
+    if (d < best[0]) best = [d, q, i - 1];
+  }
+  return best; // [distance, point, segmentIndex]
+}
+/** Principal axis angle of a polygon (radians, east = 0). */
+export function majorAxisAngle(poly) {
+  const [cx, cy] = centroid(poly); let sxx = 0, syy = 0, sxy = 0;
+  for (const [x, y] of resample([...poly, poly[0]], 2)) { const dx = x - cx, dy = y - cy; sxx += dx * dx; syy += dy * dy; sxy += dx * dy; }
+  return 0.5 * Math.atan2(2 * sxy, sxx - syy);
+}
+export function longestEdgeAngle(poly) {
+  let best = [0, 0];
+  for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length], L = dist(a, b); if (L > best[0]) best = [L, Math.atan2(b[1] - a[1], b[0] - a[0])]; }
+  return best[1];
+}
+export const rot = (v, t) => [v[0] * Math.cos(t) - v[1] * Math.sin(t), v[0] * Math.sin(t) + v[1] * Math.cos(t)];
+
+export function simplify(pts, tol) {
+  if (pts.length < 3) return pts;
+  const a = pts[0], b = pts[pts.length - 1], dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1e-9;
+  let im = 0, dm = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const d = Math.abs(dy * pts[i][0] - dx * pts[i][1] + b[0] * a[1] - b[1] * a[0]) / L;
+    if (d > dm) { dm = d; im = i; }
+  }
+  if (dm > tol) return [...simplify(pts.slice(0, im + 1), tol).slice(0, -1), ...simplify(pts.slice(im), tol)];
+  return [a, b];
+}
+export function roundCorners(pts, r = 5, n = 6) {
+  const out = [pts[0]];
+  for (let i = 1; i < pts.length - 1; i++) {
+    const a = pts[i - 1], b = pts[i], c = pts[i + 1];
+    const rr = Math.min(r, dist(a, b) * 0.45, dist(b, c) * 0.45);
+    const u = [(a[0] - b[0]) / dist(a, b), (a[1] - b[1]) / dist(a, b)], v = [(c[0] - b[0]) / dist(b, c), (c[1] - b[1]) / dist(b, c)];
+    const p0 = [b[0] + u[0] * rr, b[1] + u[1] * rr], p1 = [b[0] + v[0] * rr, b[1] + v[1] * rr];
+    for (let k = 0; k <= n; k++) { const t = k / n, s = 1 - t; out.push([s * s * p0[0] + 2 * s * t * b[0] + t * t * p1[0], s * s * p0[1] + 2 * s * t * b[1] + t * t * p1[1]]); }
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+/** Clip a polyline to an axis-aligned rectangle; returns runs inside. */
+export function clipToRect(pts, r) {
+  const inside = (p) => p[0] >= r.x0 && p[0] <= r.x1 && p[1] >= r.y0 && p[1] <= r.y1;
+  const runs = []; let cur = [];
+  for (const p of resample(pts, 3)) { if (inside(p)) cur.push(p); else { if (cur.length > 1) runs.push(cur); cur = []; } }
+  if (cur.length > 1) runs.push(cur);
+  return runs;
+}
+
+export class MinHeap {
+  constructor() { this.a = []; }
+  push(x) { const a = this.a; a.push(x); let i = a.length - 1; while (i > 0) { const p = (i - 1) >> 1; if (a[p][0] <= a[i][0]) break; [a[p], a[i]] = [a[i], a[p]]; i = p; } }
+  pop() {
+    const a = this.a, top = a[0], last = a.pop();
+    if (a.length) { a[0] = last; let i = 0; for (;;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < a.length && a[l][0] < a[m][0]) m = l; if (r < a.length && a[r][0] < a[m][0]) m = r; if (m === i) break; [a[m], a[i]] = [a[i], a[m]]; i = m; } }
+    return top;
+  }
+  get size() { return this.a.length; }
+}
