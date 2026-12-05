@@ -105,3 +105,97 @@ function remarkOf(text) {
   const m = text.match(/<remark>([\s\S]*?)<\/remark>/i) || text.match(/<strong[^>]*>Error<\/strong>:?([\s\S]*?)<\/p>/i) || text.match(/<title>([\s\S]*?)<\/title>/i);
   return (m ? m[1] : text).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
 }
+
+// ---------------------------------------------------------------- main
+const data = await loadOverpass();
+const proj = G.makeProjector(C.HERO.lat, C.HERO.lon);
+const P = (geom) => geom.map((p) => proj(p.lat, p.lon));
+const [rx0, ry0] = proj(C.BBOX.s, C.BBOX.w), [rx1, ry1] = proj(C.BBOX.n, C.BBOX.e);
+const RECT = { x0: rx0, y0: ry0, x1: rx1, y1: ry1 };
+const inRect = (p) => p[0] >= RECT.x0 && p[0] <= RECT.x1 && p[1] >= RECT.y0 && p[1] <= RECT.y1;
+
+const ways = data.elements.filter((e) => e.type === "way" && e.geometry?.length > 1);
+const rels = data.elements.filter((e) => e.type === "relation" && e.members);
+const nodes = data.elements.filter((e) => e.type === "node");
+const isClosed = (w) => w.nodes && w.nodes[0] === w.nodes[w.nodes.length - 1] && w.nodes.length > 3;
+const ringOf = (w) => { const r = P(w.geometry); r.pop(); return r; };
+function relationRings(r) {
+  return r.members.filter((m) => m.type === "way" && (m.role === "outer" || m.role === "") && m.geometry?.length > 3)
+    .map((m) => P(m.geometry)).filter((g) => G.dist(g[0], g[g.length - 1]) < 0.5).map((g) => g.slice(0, -1));
+}
+const flags = [];
+
+// ---------------------------------------------------------------- roads
+const roadWays = ways.filter((w) => w.tags?.highway && C.ROAD_CLASSES[w.tags.highway] && w.tags.area !== "yes");
+const arms = new Map();
+for (const w of roadWays) w.nodes.forEach((id, i) => arms.set(id, (arms.get(id) || 0) + (i === 0 || i === w.nodes.length - 1 ? 1 : 2)));
+const groups = new Map();
+for (const w of roadWays) {
+  const t = w.tags, key = `${t.highway}|${t.name || ""}|${t.oneway === "yes" ? 1 : 0}`;
+  if (!groups.has(key)) groups.set(key, []);
+  groups.get(key).push({ id: w.id, nodes: [...w.nodes], pts: P(w.geometry), tags: t });
+}
+const chains = [];
+for (const [, list] of groups) {
+  const oneway = list[0].tags.oneway === "yes";
+  let changed = true;
+  while (changed) {
+    changed = false;
+    outer: for (let i = 0; i < list.length; i++) for (let j = 0; j < list.length; j++) {
+      if (i === j) continue;
+      const a = list[i], b = list[j], end = a.nodes[a.nodes.length - 1];
+      if (arms.get(end) !== 2) continue;
+      if (b.nodes[0] === end) { a.nodes.push(...b.nodes.slice(1)); a.pts.push(...b.pts.slice(1)); list.splice(j, 1); changed = true; break outer; }
+      if (!oneway && b.nodes[b.nodes.length - 1] === end) {
+        a.nodes.push(...[...b.nodes].reverse().slice(1)); a.pts.push(...[...b.pts].reverse().slice(1)); list.splice(j, 1); changed = true; break outer;
+      }
+    }
+  }
+  chains.push(...list);
+}
+const roads = [];
+for (const c of chains) {
+  const t = c.tags, cls = C.ROAD_CLASSES[t.highway], oneway = t.oneway === "yes";
+  if (G.len(c.pts) < 3) continue;
+  const lanesTag = parseInt(t.lanes, 10);
+  const lanes = Number.isFinite(lanesTag) ? lanesTag : oneway ? Math.max(1, Math.round(cls.lanes / 2)) : cls.lanes;
+  const w = Number.isFinite(lanesTag) ? Math.max(3.5, lanes * 3.3) : oneway ? Math.max(4, cls.w / 2) : cls.w;
+  let fpL = cls.fp, fpR = oneway ? 0 : cls.fp;
+  const sw = t.sidewalk;
+  if (sw === "no" || sw === "none") { fpL = 0; fpR = 0; } else if (sw === "left") fpR = 0; else if (sw === "right") { fpR = cls.fp; fpL = 0; }
+  roads.push({ idx: roads.length, id: c.id, name: t.name || "", cls: t.highway, tier: cls.tier, pts: c.pts, nodes: c.nodes, w, fpL, fpR, lanes, oneway, bridge: t.bridge === "yes" || t.bridge === "viaduct" });
+}
+const CORE = C.CORE_RADIUS, inCore = (p) => Math.hypot(p[0], p[1]) < CORE;
+for (const r of roads) r.core = G.nearestOnPolyline([0, 0], r.pts)[0] < CORE;
+const band = (r, eL, eR) => { const L = G.offset(r.pts, r.w / 2 + eL), R = G.offset(r.pts, -(r.w / 2 + eR)); return L.slice(0, -1).map((_, i) => [L[i], L[i + 1], R[i + 1], R[i]]); };
+const gridCar = new G.QuadGrid(), gridFp = new G.QuadGrid(), gridMark = new G.QuadGrid();
+const roadQuads = [];
+for (const r of roads) {
+  for (const q of band(r, 0, 0)) { gridCar.add(q, r.idx); roadQuads.push(q); }
+  for (const q of band(r, r.fpL, r.fpR)) gridFp.add(q, r.idx);
+  for (const q of band(r, r.fpL + 3, r.fpR + 3)) gridMark.add(q, r.idx);
+}
+const L = { kerb: [], kerbMinor: [], footpath: [], markings: [], zebra: [], paths: [], rail: [], parks: [], coast: [], contours: [], kerbFar: [], roadsFar: [] };
+for (const r of roads) {
+  if (!r.core) { // outer city: light linework only
+    if (r.tier === "major") for (const side of [1, -1]) for (const run of G.clip(G.offset(r.pts, (side * r.w) / 2), gridCar, r.idx, 3)) L.kerbFar.push(run);
+    else L.roadsFar.push(...G.clipToRect(r.pts, RECT));
+    continue;
+  }
+  for (const side of [1, -1]) {
+    for (const run of G.clip(G.offset(r.pts, (side * r.w) / 2), gridCar, r.idx)) (r.tier === "major" ? L.kerb : L.kerbMinor).push(run);
+    const fp = side === 1 ? r.fpL : r.fpR;
+    if (fp > 0) for (const run of G.clip(G.offset(r.pts, side * (r.w / 2 + fp)), gridFp, r.idx)) L.footpath.push(run);
+  }
+  if (!r.oneway && r.lanes >= 4) {
+    for (const s of [0.15, -0.15]) L.markings.push(...G.clip(G.offset(r.pts, s), gridMark, r.idx));
+  } else if (!r.oneway && r.lanes >= 2) {
+    for (const run of G.clip(r.pts, gridMark, r.idx)) L.markings.push(...G.dashes(run, 3, 4.5));
+  }
+  const perSide = r.oneway ? r.lanes : Math.max(1, Math.floor(r.lanes / 2));
+  const lw = (r.oneway ? r.w : r.w / 2) / perSide;
+  for (let k = 1; k < perSide; k++) {
+    const offs = r.oneway ? [r.w / 2 - k * lw] : [k * lw, -k * lw];
+    for (const d of offs) for (const run of G.clip(G.offset(r.pts, d), gridMark, r.idx)) L.markings.push(...G.dashes(run, 3, 6));
+  }
+}
