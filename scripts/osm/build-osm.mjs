@@ -241,3 +241,67 @@ log(`roads: ${roadWays.length} ways -> ${roads.length} chains, ${zebras.length} 
 const pathWays = ways.filter((w) => w.tags?.highway && C.PATH_CLASSES.has(w.tags.highway) && P([w.geometry[0]]).some((p) => Math.hypot(p[0], p[1]) < C.GRAPH_RADIUS));
 for (const w of pathWays) for (const run of G.clipToRect(P(w.geometry), RECT)) L.paths.push(...G.dashes(run, 2, 2));
 for (const w of ways.filter((w) => /^(rail|light_rail|subway)$/.test(w.tags?.railway || ""))) L.rail.push(...G.clipToRect(P(w.geometry), RECT));
+
+// ---------------------------------------------------------------- landmarks (match OSM features by name)
+const polys = []; // all candidate polygons with tags
+for (const w of ways) if (isClosed(w)) polys.push({ id: "w" + w.id, ring: ringOf(w), tags: w.tags || {} });
+for (const r of rels) for (const ring of relationRings(r)) polys.push({ id: "r" + r.id, ring, tags: r.tags || {} });
+const area = (ring) => Math.abs(G.signedArea(ring));
+function nearestRoadPoint(p, filter = () => true) {
+  let best = [Infinity, null];
+  for (const r of roads) { if (!filter(r)) continue; const [d, q] = G.nearestOnPolyline(p, r.pts); if (d < best[0]) best = [d, q]; }
+  return best;
+}
+const placements = { landmarks: [] };
+const removedPolyIds = new Set();
+const clearBoxes = []; // oriented boxes (world) in which OSM buildings are removed
+function orientedBox(origin, theta, bbox) {
+  const [x0, y0, x1, y1] = bbox;
+  return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map((p) => { const q = G.rot(p, theta); return [origin[0] + q[0], origin[1] + q[1]]; });
+}
+for (const lm of C.LANDMARKS) {
+  const info = MODEL_INFO[lm.id];
+  let cand = polys.filter((p) => lm.match.test(p.tags.name || "") && lm.tags.some((t) => p.tags[t]));
+  let ring = null, pos = null, how = "fallback";
+  if (cand.length) { cand.sort((a, b) => area(b.ring) - area(a.ring)); ring = cand[0].ring; removedPolyIds.add(cand[0].id); pos = G.centroid(ring); how = "osm_footprint"; }
+  else {
+    const n = nodes.find((n) => lm.match.test(n.tags?.name || "") && lm.tags.some((t) => n.tags[t]));
+    if (n) {
+      const p = proj(n.lat, n.lon);
+      const host = polys.filter((q) => q.tags.building && G.pointInPoly(p, q.ring)).sort((a, b) => area(a.ring) - area(b.ring))[0];
+      if (host) { ring = host.ring; removedPolyIds.add(host.id); pos = G.centroid(ring); how = "osm_node_in_building"; }
+      else { pos = p; how = "osm_node"; }
+    }
+  }
+  if (!pos) { pos = proj(lm.fallback.lat, lm.fallback.lon); flags.push(`${lm.id}: not found in OSM, placed at ${lm.fallback.approx ? "an ESTIMATED" : "a published"} coordinate`); }
+  // orientation
+  let theta = 0;
+  const base = ring ? G.longestEdgeAngle(ring) : 0;
+  if (lm.align === "major_axis_x") theta = ring ? G.majorAxisAngle(ring) : 0;
+  else if (lm.align === "sheds_to_rail") {
+    const rails = ways.filter((w) => /^(rail|light_rail)$/.test(w.tags?.railway || "")).map((w) => P(w.geometry));
+    let best = [Infinity, null];
+    for (const r of rails) { const [d, , i] = G.nearestOnPolyline(pos, r); if (d < best[0]) best = [d, [r[i], r[i + 1]]]; }
+    if (best[1] && best[0] < 300) {
+      let d = [best[1][1][0] - best[1][0][0], best[1][1][1] - best[1][0][1]]; const Ld = Math.hypot(...d); d = [d[0] / Ld, d[1] / Ld];
+      // sheds point away from the terminus = towards where most rail length lies
+      const ahead = rails.flat().reduce((s, p) => s + Math.sign((p[0] - pos[0]) * d[0] + (p[1] - pos[1]) * d[1]), 0);
+      if (ahead < 0) d = [-d[0], -d[1]];
+      theta = Math.atan2(-d[0], d[1]);
+    } else flags.push(`${lm.id}: no railway nearby, sheds left pointing north`);
+  } else {
+    const [, rp] = nearestRoadPoint(pos, (r) => r.tier === "major" || r.name);
+    if (rp) {
+      const want = [rp[0] - pos[0], rp[1] - pos[1]];
+      let bestScore = -Infinity;
+      for (let k = 0; k < 4; k++) {
+        const t = base + (k * Math.PI) / 2, f = G.rot(lm.front, t), s = f[0] * want[0] + f[1] * want[1];
+        if (s > bestScore) { bestScore = s; theta = t; }
+      }
+    }
+  }
+  const c = G.rot(info.center, theta), origin = [pos[0] - c[0], pos[1] - c[1]];
+  clearBoxes.push(orientedBox(origin, theta, info.bbox));
+  placements.landmarks.push({ id: lm.id, model: lm.model, category: lm.category, origin, theta, how, approx: how === "fallback" && lm.fallback.approx, entrance: (() => { const e = G.rot(info.entrance, theta); return [origin[0] + e[0], origin[1] + e[1]]; })() });
+  log(`landmark ${lm.id}: ${how}`);
+}
