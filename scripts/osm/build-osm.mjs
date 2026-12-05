@@ -445,3 +445,57 @@ const seaLink = { lines: [], fillPos: [], fillIdx: [], label: null };
     log(`sea link: ${Math.round(total)} m, ${S.towers.length} towers`);
   } else flags.push("sea link: not found in OSM data (name match " + C.SEA_LINK.match + ")");
 }
+
+// ---------------------------------------------------------------- pedestrian graph + routes
+const gNodes = [], gIndex = new Map(), gAdj = [];
+const gKey = (p) => `${Math.round(p[0] * 2)},${Math.round(p[1] * 2)}`;
+const gCell = new Map(), cellK = (p) => `${Math.floor(p[0] / 10)},${Math.floor(p[1] / 10)}`;
+function gNode(p) {
+  const k = gKey(p); if (gIndex.has(k)) return gIndex.get(k);
+  const i = gNodes.length; gNodes.push(p); gAdj.push(new Map()); gIndex.set(k, i);
+  const ck = cellK(p); if (!gCell.has(ck)) gCell.set(ck, []); gCell.get(ck).push(i);
+  return i;
+}
+function gEdge(a, b) { const ia = gNode(a), ib = gNode(b); if (ia === ib) return; const w = G.dist(a, b); gAdj[ia].set(ib, w); gAdj[ib].set(ia, w); }
+function gNearest(p, maxD, exclude) {
+  let best = [Infinity, -1]; const cx = Math.floor(p[0] / 10), cy = Math.floor(p[1] / 10), R = Math.ceil(maxD / 10);
+  for (let ix = cx - R; ix <= cx + R; ix++) for (let iy = cy - R; iy <= cy + R; iy++) for (const i of gCell.get(`${ix},${iy}`) || []) {
+    if (exclude && exclude.has(i)) continue; const d = G.dist(p, gNodes[i]); if (d < best[0] && d <= maxD) best = [d, i];
+  }
+  return best[1];
+}
+const runEnds = [];
+for (const r of roads) for (const [side, fp] of [[1, r.fpL], [-1, r.fpR]]) {
+  if (fp <= 0 || G.nearestOnPolyline([0, 0], r.pts)[0] > C.GRAPH_RADIUS) continue;
+  for (const run of G.clip(G.offset(r.pts, side * (r.w / 2 + Math.min(fp, 4) / 2)), gridCar, r.idx, 2)) {
+    const rs = G.resample(G.simplify(run, 0.5), 5); for (let i = 1; i < rs.length; i++) gEdge(rs[i - 1], rs[i]);
+    runEnds.push(rs[0], rs[rs.length - 1]);
+  }
+}
+for (const w of pathWays) { const rs = G.resample(P(w.geometry), 5); for (let i = 1; i < rs.length; i++) gEdge(rs[i - 1], rs[i]); runEnds.push(rs[0], rs[rs.length - 1]); }
+for (const e of runEnds) { const ie = gNode(e); const j = gNearest(e, 7, new Set([ie, ...gAdj[ie].keys()])); if (j >= 0) gEdge(e, gNodes[j]); }
+for (const { r, c, n } of zebras) {
+  const off = r.w / 2 + 2, pa = [c[0] + n[0] * off, c[1] + n[1] * off], pb = [c[0] - n[0] * off, c[1] - n[1] * off];
+  const ia = gNearest(pa, 8), ib = gNearest(pb, 8); if (ia < 0 || ib < 0) continue;
+  const ca = [c[0] + (n[0] * r.w) / 2, c[1] + (n[1] * r.w) / 2], cb = [c[0] - (n[0] * r.w) / 2, c[1] - (n[1] * r.w) / 2];
+  gEdge(gNodes[ia], ca); gEdge(ca, cb); gEdge(cb, gNodes[ib]);
+}
+function dijkstra(s, t) {
+  const D = new Float64Array(gNodes.length).fill(Infinity), prev = new Int32Array(gNodes.length).fill(-1), h = new G.MinHeap();
+  D[s] = 0; h.push([0, s]);
+  while (h.size) { const [d, u] = h.pop(); if (u === t) break; if (d > D[u]) continue; for (const [v, w] of gAdj[u]) if (d + w < D[v]) { D[v] = d + w; prev[v] = u; h.push([D[v], v]); } }
+  if (!isFinite(D[t])) return null;
+  const path = [t]; while (path[path.length - 1] !== s) path.push(prev[path[path.length - 1]]);
+  return path.reverse();
+}
+const heroStart = heroLocal(MODEL_INFO.hero.entrance), heroGate = heroLocal(MODEL_INFO.hero.gate);
+const gateNode = gNearest(heroGate, 150);
+const routes = [];
+for (const lm of placements.landmarks) {
+  const dn = gNearest(lm.entrance, 300); // last stretch from the nearest footpath is drawn straight
+  const path = gateNode >= 0 && dn >= 0 ? dijkstra(gateNode, dn) : null;
+  if (!path) { flags.push(`route to ${lm.id}: no walkable connection found`); continue; }
+  const pts = G.roundCorners(G.simplify([heroStart, heroGate, ...path.map((i) => gNodes[i]), lm.entrance], 0.8), 5, 6);
+  routes.push({ to: lm.id, pts });
+}
+log(`pedestrian graph: ${gNodes.length} nodes; routes: ${routes.length}/${placements.landmarks.length}`);
