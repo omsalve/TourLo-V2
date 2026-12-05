@@ -345,3 +345,61 @@ for (const p of polys) {
   if (!inRect(G.centroid(p.ring)) || clearBoxes.some((b) => G.pointInPoly(G.centroid(p.ring), b))) continue;
   L.parks.push([...p.ring, p.ring[0]]);
 }
+
+// ---------------------------------------------------------------- coastline, sea, contours
+const coastWays = ways.filter((w) => w.tags?.natural === "coastline").map((w) => ({ nodes: [...w.nodes], pts: P(w.geometry) }));
+let changed = true;
+while (changed) {
+  changed = false;
+  outer: for (let i = 0; i < coastWays.length; i++) for (let j = 0; j < coastWays.length; j++) {
+    if (i === j) continue; const a = coastWays[i], b = coastWays[j];
+    if (a.nodes[a.nodes.length - 1] === b.nodes[0]) { a.nodes.push(...b.nodes.slice(1)); a.pts.push(...b.pts.slice(1)); coastWays.splice(j, 1); changed = true; break outer; }
+  }
+}
+const coastRuns = coastWays.flatMap((c) => G.clipToRect(c.pts, RECT)).sort((a, b) => G.len(b) - G.len(a));
+for (const run of coastRuns) L.coast.push(...G.clip(run, gridFp, -1, 2));
+// segment grid over the FULL coastline (not just the clipped part) so the side test is right everywhere
+const coastSegs = new Map(), SEGCELL = 150, segKey = (ix, iy) => ix + "," + iy;
+for (const c of coastWays) for (let i = 1; i < c.pts.length; i++) {
+  const a = c.pts[i - 1], b = c.pts[i];
+  const x0 = Math.floor(Math.min(a[0], b[0]) / SEGCELL), x1 = Math.floor(Math.max(a[0], b[0]) / SEGCELL);
+  const y0 = Math.floor(Math.min(a[1], b[1]) / SEGCELL), y1 = Math.floor(Math.max(a[1], b[1]) / SEGCELL);
+  for (let ix = x0; ix <= x1; ix++) for (let iy = y0; iy <= y1; iy++) { const k = segKey(ix, iy); if (!coastSegs.has(k)) coastSegs.set(k, []); coastSegs.get(k).push([a, b]); }
+}
+/** Signed distance to the coastline: > 0 at sea (right of the OSM coastline direction), < 0 on land. */
+function seaDistance(p) {
+  const cx = Math.floor(p[0] / SEGCELL), cy = Math.floor(p[1] / SEGCELL);
+  let best = Infinity, sign = -1;
+  for (let R = 0; R < 60; R++) {
+    for (let ix = cx - R; ix <= cx + R; ix++) for (let iy = cy - R; iy <= cy + R; iy++) {
+      if (Math.max(Math.abs(ix - cx), Math.abs(iy - cy)) !== R) continue;
+      for (const [a, b] of coastSegs.get(segKey(ix, iy)) || []) {
+        const dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy || 1e-9;
+        const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2));
+        const qx = a[0] + dx * t, qy = a[1] + dy * t, d = Math.hypot(p[0] - qx, p[1] - qy);
+        if (d < best - 1e-6) { best = d; sign = dx * (p[1] - a[1]) - dy * (p[0] - a[0]) < 0 ? 1 : -1; }
+      }
+    }
+    if (best < (R - 1) * SEGCELL) break;
+  }
+  return isFinite(best) ? sign * best : -1e9;
+}
+let mask = null;
+if (coastSegs.size) {
+  const W = Math.ceil((RECT.x1 - RECT.x0) / C.MASK_CELL), H = Math.ceil((RECT.y1 - RECT.y0) / C.MASK_CELL);
+  // coarse pass (64 m), then exact tests only for pixels whose coarse cell is near the coast
+  const CC = 64, cw = Math.ceil((RECT.x1 - RECT.x0) / CC) + 1, ch = Math.ceil((RECT.y1 - RECT.y0) / CC) + 1;
+  const coarse = new Float32Array(cw * ch);
+  for (let j = 0; j < ch; j++) for (let i = 0; i < cw; i++) coarse[j * cw + i] = seaDistance([RECT.x0 + (i + 0.5) * CC, RECT.y1 - (j + 0.5) * CC]);
+  const runs = []; let cur = -1, n = 0, seaPx = 0;
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    const px = RECT.x0 + (i + 0.5) * C.MASK_CELL, py = RECT.y1 - (j + 0.5) * C.MASK_CELL;
+    const cd = coarse[Math.min(ch - 1, Math.floor((RECT.y1 - py) / CC)) * cw + Math.min(cw - 1, Math.floor((px - RECT.x0) / CC))];
+    const v = (Math.abs(cd) > CC * 0.8 ? cd : seaDistance([px, py])) > 0 ? 1 : 0; // row 0 = north
+    seaPx += v;
+    if (v === cur) n++; else { if (n) runs.push(cur, n); cur = v; n = 1; }
+  }
+  runs.push(cur, n);
+  mask = { w: W, h: H, runs };
+  log(`land/sea mask ${W}x${H}, ${((100 * seaPx) / (W * H)).toFixed(0)}% sea`);
+} else flags.push("sea: no coastline in the downloaded area");
