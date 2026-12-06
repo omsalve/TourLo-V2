@@ -39,3 +39,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# OSM download cache (rebuilt by npm run osm)
+/scripts/osm/.cache/
