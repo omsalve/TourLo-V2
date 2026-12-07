@@ -3,6 +3,7 @@
 export type Vec3 = [number, number, number];
 export type Placement = { model: string; position: Vec3; rotationY: number; entrance: Vec3 };
 export type LandmarkPlacement = Placement & { id: string; category: string; placedBy: string; approximate: boolean };
+export type SurfField = { url: string; size: [number, number]; cellMetres: number; waterRange?: number; landRange?: number; extent: { x0: number; x1: number; zNorth: number; zSouth: number } };
 export type Route = { from: string; to: string; lengthM: number; points: Vec3[]; cumulativeM: number[] };
 
 type View = { type: "f32" | "u32"; byteOffset: number; length: number; itemSize: number; y?: number; w?: number; h?: number };
@@ -12,6 +13,7 @@ type Manifest = {
   generatedAt: string;
   rect: { x0: number; x1: number; z0: number; z1: number };
   coreRadius: number;
+  surf: (SurfField & { waterRange: number; landRange: number; fine: SurfField | null }) | null;
   seaLinkLabel: Vec3 | null;
   placements: { hero: Placement & { gate: Vec3 }; landmarks: LandmarkPlacement[] };
   routes: Route[];
