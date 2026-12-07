@@ -179,3 +179,52 @@ const prepTexture = (source: THREE.Texture) => {
   return tex;
 };
 const ext = (e: Surf["extent"]) => new THREE.Vector4(e.x0, e.x1, e.zNorth, e.zSouth);
+
+function createSurfMesh(city: THREE.Texture, fine: THREE.Texture | null, surf: Surf) {
+  const { x0, x1, zNorth, zSouth } = surf.extent;
+  const material = new THREE.ShaderMaterial({
+    vertexShader: VERT, fragmentShader: FRAG, depthWrite: false, toneMapped: false,
+    uniforms: {
+      uField: { value: prepTexture(city) }, uFieldFine: { value: fine ? prepTexture(fine) : prepTexture(city) },
+      uExt: { value: ext(surf.extent) }, uExtFine: { value: surf.fine ? ext(surf.fine.extent) : new THREE.Vector4(0, 1, 0, 1) },
+      uHasFine: { value: fine && surf.fine ? 1 : 0 }, uTime: { value: 0 },
+      uWaterRange: { value: surf.waterRange }, uLandRange: { value: surf.landRange },
+      uWaterRangeFine: { value: surf.fine?.waterRange ?? surf.waterRange }, uLandRangeFine: { value: surf.fine?.landRange ?? surf.landRange },
+      uWave: { value: new THREE.Vector3() }, uWaveGain: { value: 0 }, uWaveWidth: { value: 110 },
+      uSurf: { value: 0.62 },
+      uLand: { value: new THREE.Color(SCENE.landFill) }, uSea: { value: new THREE.Color(SCENE.seaFill) },
+      uSwellCol: { value: new THREE.Color(BRAND.azure).multiplyScalar(0.75) },
+      uFoamCol: { value: new THREE.Color("#CFEAF6") },
+    },
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, zSouth - zNorth), material);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.set((x0 + x1) / 2, -0.08, (zNorth + zSouth) / 2);
+  mesh.renderOrder = -1;
+  mesh.name = "surf_ground";
+  return mesh;
+}
+
+export function SurfGround({ osm, ripple, visible = true }: { osm: OsmScene; ripple: MutableRefObject<RippleState>; visible?: boolean }) {
+  const surf = osm.surf!;
+  const urls = surf.fine ? [surf.url, surf.fine.url] : [surf.url];
+  const tex = useLoader(THREE.TextureLoader, urls);
+  const mesh = useMemo(() => createSurfMesh(tex[0], tex[1] ?? null, surf), [tex, surf]);
+  const mat = useRef<THREE.ShaderMaterial | null>(null);
+  const reduced = useRef(false);
+  useEffect(() => { mat.current = mesh.material as THREE.ShaderMaterial; }, [mesh]);
+  useEffect(() => { reduced.current = window.matchMedia("(prefers-reduced-motion: reduce)").matches; }, []);
+
+  useFrame(({ clock }) => {
+    const m = mat.current; if (!m) return;
+    const u = m.uniforms;
+    u.uTime.value = reduced.current ? 21.5 : clock.elapsedTime;
+    const r = ripple.current;
+    const w = r.start === null ? 1 : (performance.now() - r.start) / (r.duration * 1000);
+    if (w >= 1) { u.uWaveGain.value = 0; return; }
+    (u.uWave.value as THREE.Vector3).set(r.origin[0], -r.origin[1], r.reach * easeOutCubic(w)); // origin is (x, z)
+    u.uWaveGain.value = smooth(0, 0.05, w) * (1 - smooth(0.35, 1, w));
+  });
+
+  return <primitive object={mesh} visible={visible} />;
+}
