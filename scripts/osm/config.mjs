@@ -86,5 +86,13 @@ export const PATH_CLASSES = new Set(["footway", "pedestrian", "path", "steps", "
 
 export const DEFAULT_BUILDING_HEIGHT = [12, 26]; // metres, picked deterministically per building
 export const LEVEL_HEIGHT = 3.3;
-export const SEA_CONTOURS = [12, 30, 60, 100, 160, 240, 340, 470, 620];
 export const OUT_FILE = "public/data/osm/south-bombay.json";
+
+// Surf (ported from CarterLabs): distance field baked from the coastline, animated by a shader.
+export const SURF = {
+  cell: 8, waterRange: 600, landRange: 60, out: "public/surf/south-bombay-surf.png",
+  // second, sharper field around the residence for the close-up shots
+  // waterRange 160: the 8-bit distance gets 0.6 m steps (600 m gives 2.4 m steps = visible stair-stepping up close)
+  fine: { halfSize: 1800, cell: 2.5, waterRange: 160, out: "public/surf/residence-surf.png" },
+  dryMargin: 1.5, // metres of extra dry ground beyond every drawn road/footpath edge
+};

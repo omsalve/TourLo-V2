@@ -10,6 +10,7 @@ import path from "node:path";
 import earcut from "earcut";
 import * as C from "./config.mjs";
 import * as G from "./geo.mjs";
+import { buildSurfField } from "./surf-field.mjs";
 
 const args = process.argv.slice(2);
 const argVal = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : null; };
@@ -404,6 +405,37 @@ if (coastSegs.size) {
   log(`land/sea mask ${W}x${H}, ${((100 * seaPx) / (W * H)).toFixed(0)}% sea`);
 } else flags.push("sea: no coastline in the downloaded area");
 
+// ---------------------------------------------------------------- surf field (CarterLabs waves)
+let surf = null, surfFine = null;
+if (coastSegs.size) {
+  const m = C.SURF.dryMargin;
+  const dryPolys = [];
+  // simplified outline: junction vertices inside a chain otherwise spike the miter offset into the sea
+  for (const r of roads) if (!r.bridge) dryPolys.push(...band({ ...r, pts: G.simplify(r.pts, 1.0) }, r.fpL + m, r.fpR + m));
+  dryPolys.push(...clearBoxes); // residence + landmark plots
+  const bake = (rect, cell, out, label, waterRange = C.SURF.waterRange) => {
+    const t0 = Date.now();
+    const f = buildSurfField({ coastLines: coastWays.map((c) => c.pts), rect, cell, waterRange, landRange: C.SURF.landRange, isSeaAt: (p) => seaDistance(p) > Math.max(cell * 3, 12), dryPolys });
+    const file = path.join(ROOT, out);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, f.png);
+    log(`surf ${label} ${f.W}x${f.H} @ ${cell} m, ${(f.waterShare * 100).toFixed(0)}% water, ${(f.dryCells * cell * cell / 1e6).toFixed(2)} km² forced dry, ${(f.png.length / 1024).toFixed(0)} KB (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
+    if (!f.seeds) flags.push(`surf (${label}): no open-sea pixel found on its edge, waves will be missing there`);
+    return { ...f, url: "/" + out.replace(/^public\//, "") + "?v=" + Date.now().toString(36) };
+  };
+  surf = bake(RECT, C.SURF.cell, C.SURF.out, "city");
+  // where a promenade/footpath edge IS the shore, draw it as the coastline (crisp seawall line)
+  const keepFp = [];
+  for (const run of L.footpath) {
+    const mid = run[Math.floor(run.length / 2)];
+    if (seaDistance(mid) > -(m + 6)) L.coast.push(run); else keepFp.push(run);
+  }
+  L.footpath = keepFp;
+  const F = C.SURF.fine, hp = heroPos;
+  const fr = { x0: Math.max(RECT.x0, hp[0] - F.halfSize), x1: Math.min(RECT.x1, hp[0] + F.halfSize), y0: Math.max(RECT.y0, hp[1] - F.halfSize), y1: Math.min(RECT.y1, hp[1] + F.halfSize) };
+  surfFine = bake(fr, F.cell, F.out, "residence", F.waterRange);
+}
+
 // ---------------------------------------------------------------- Bandra-Worli Sea Link (procedural blueprint)
 const seaLink = { lines: [], fillPos: [], fillIdx: [], label: null };
 {
@@ -582,6 +614,10 @@ const manifest = {
   rect: { x0: X([RECT.x0, 0]), x1: X([RECT.x1, 0]), z0: Z([0, RECT.y1]), z1: Z([0, RECT.y0]) },
   coords: "three.js world, metres: x = east, y = up, z = south. Origin = hero plot centre.",
   coreRadius: C.CORE_RADIUS,
+  surf: surf ? (() => {
+    const pack = (f) => ({ url: f.url, size: [f.W, f.H], cellMetres: f.cell, waterRange: f.waterRange, landRange: f.landRange, extent: { x0: X([f.extent.x0, 0]), x1: X([f.extent.x1, 0]), zNorth: Z([0, f.extent.yNorth]), zSouth: Z([0, f.extent.ySouth]) } });
+    return { ...pack(surf), waterRange: surf.waterRange, landRange: surf.landRange, fine: surfFine ? pack(surfFine) : null };
+  })() : null,
   seaLinkLabel: seaLink.label ? T(seaLink.label[0], seaLink.label[1]) : null,
   placements: {
     hero: { model: "tourlo_hero_v01.glb", position: T(heroOrigin), rotationY: heroTheta, entrance: T(heroStart), gate: T(heroGate) },
