@@ -1,12 +1,13 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { MapControls, useGLTF } from "@react-three/drei";
 import { Bloom, EffectComposer } from "@react-three/postprocessing";
 import { BlueprintModel, MODEL_BASE } from "./BlueprintModel";
 import { OsmLayers, RouteLine, type LayerToggles } from "./OsmLayers";
 import { Hud } from "./Hud";
+import { SurfGround, type RippleState } from "./SurfGround";
 import { loadOsmScene, type OsmScene } from "@/lib/blueprint/osmData";
 import { syncLineResolution } from "@/lib/blueprint/lines";
 import { GLOW, SCENE } from "@/lib/blueprint/theme";
@@ -70,7 +71,12 @@ export default function BlueprintScene() {
     return v === "full" || v === "backbay" || v === "seafront" || v === "horizon" ? v : "hero";
   });
 
+  const ripple = useRef<RippleState>({ start: null, origin: [0, 0], reach: 1800, duration: 4.8 });
   useEffect(() => { loadOsmScene().then(setOsm).catch(() => setOsm(null)); }, []);
+  const sendRipple = () => {
+    const e = osm?.placements.hero.entrance;
+    ripple.current = { ...ripple.current, origin: e ? [e[0], e[2]] : [-21.6, 0], start: performance.now() };
+  };
 
   const hero = osm?.placements.hero;
   const route = osm?.routes.find((r) => r.to === activeRoute) ?? null;
@@ -88,6 +94,7 @@ export default function BlueprintScene() {
         <CameraPresets preset={preset} osm={osm} />
         <Suspense fallback={null}>
           {osm && <OsmLayers osm={osm} layers={layers} />}
+          {osm?.surf && <SurfGround osm={osm} ripple={ripple} visible={layers.sea} />}
           <BlueprintModel url={M("tourlo_hero_v01.glb")} position={hero?.position} rotationY={hero?.rotationY} glow xray={xray} name="hero" />
           {osm && showLandmarks && osm.placements.landmarks.map((l) => (
             <BlueprintModel key={l.id} name={l.id} url={M(l.model)} position={l.position} rotationY={l.rotationY} glow={l.id === activeRoute} />
@@ -103,7 +110,7 @@ export default function BlueprintScene() {
       <Hud
         osm={osm} layers={layers} setLayers={setLayers} activeRoute={activeRoute} setActiveRoute={setActiveRoute}
         xray={xray} setXray={setXray} showLandmarks={showLandmarks} setShowLandmarks={setShowLandmarks}
-        preset={preset} setPreset={setPreset}
+        preset={preset} setPreset={setPreset} onRipple={osm?.surf ? sendRipple : undefined}
       />
     </div>
   );
