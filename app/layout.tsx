@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "TourLo — South Bombay, in blueprint",
-  description: "Explore a residence on Marine Drive and how it connects to the city.",
+  title: "TourLo — Real-time real estate visualisation for developers",
+  description: "TourLo turns a real estate project into a real-time, photoreal world on Unreal Engine 5, set in the real city, so developers can sell before construction.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
