@@ -161,3 +161,111 @@ export function UnitTower({ units, visual, pickable, selected, onHover, onSelect
     </group>
   );
 }
+
+/* ------------------------------------------------------------------ floor plan of the open floor */
+
+const PLATE = new THREE.Color("#10151C");
+const WALL = new THREE.Color("#1A2431");
+
+function roundedPlate(hx: number, hz: number, r: number): P2[] {
+  const pts: P2[] = [];
+  for (const [cx, cz, a0] of [[hx - r, hz - r, 0], [-hx + r, hz - r, 90], [-hx + r, -hz + r, 180], [hx - r, -hz + r, 270]]) {
+    for (let i = 0; i <= 8; i++) { const a = ((a0 + (90 * i) / 8) * Math.PI) / 180; pts.push([TOWER.cx + cx + r * Math.cos(a), TOWER.cz + cz + r * Math.sin(a)]); }
+  }
+  return pts;
+}
+
+function flatMesh(poly: P2[], y: number, color: THREE.Color, order: number) {
+  const tris = earcut(poly.flatMap((p) => p));
+  const pos: number[] = [];
+  for (const i of tris) pos.push(poly[i][0], y, poly[i][1]);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -order, polygonOffsetUnits: -order }));
+  m.renderOrder = 2;
+  return m;
+}
+
+function FloorPlan({ units, selected }: { units: Unit[]; selected: Unit }) {
+  const y = units[0].y0 - 0.1;
+  const H = 1.15; // cut height of the walls
+  const built = useMemo(() => {
+    const group = new THREE.Group();
+    group.add(flatMesh(roundedPlate(9.75, 13.75, 3.75), y, PLATE, 1));
+    const wallPos: number[] = [], topSeg: number[] = [], topCol: number[] = [];
+    const wall = (a: P2, b: P2, c: THREE.Color) => {
+      wallPos.push(a[0], y, a[1], b[0], y, b[1], b[0], y + H, b[1], a[0], y, a[1], b[0], y + H, b[1], a[0], y + H, a[1]);
+      topSeg.push(a[0], y + H, a[1], b[0], y + H, b[1]);
+      topCol.push(c.r, c.g, c.b, c.r, c.g, c.b);
+    };
+    for (const u of units) {
+      const sel = u.id === selected.id;
+      const tint = sel ? SELECT : STATUS_RGB[u.status];
+      group.add(flatMesh(u.outline, y + 0.02, PLATE.clone().lerp(tint, sel ? 0.16 : 0.05), 2));
+      const edge = sel ? SELECT.clone().multiplyScalar(1.6) : new THREE.Color("#C9D6E2").multiplyScalar(sel ? 1 : 0.55);
+      const inner = sel ? new THREE.Color("#E8F3FA") : new THREE.Color("#8EA0B2").multiplyScalar(0.6);
+      u.outline.forEach((a, i) => wall(a, u.outline[(i + 1) % u.outline.length], edge));
+      // interior partitions: room edges that are not on the unit's own outline
+      const xs = u.outline.map((p) => p[0]), zs = u.outline.map((p) => p[1]);
+      const minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
+      const onBoundary = (a: P2, b: P2) =>
+        (Math.abs(a[0] - b[0]) < 1e-3 && (Math.abs(a[0] - minX) < 0.05 || Math.abs(a[0] - maxX) < 0.05)) ||
+        (Math.abs(a[1] - b[1]) < 1e-3 && (Math.abs(a[1] - minZ) < 0.05 || Math.abs(a[1] - maxZ) < 0.05));
+      const seen = new Set<string>();
+      for (const r of u.rooms) {
+        const [x0, x1, z0, z1] = r.rect;
+        const edges: [P2, P2][] = [[[x0, z0], [x1, z0]], [[x1, z0], [x1, z1]], [[x1, z1], [x0, z1]], [[x0, z1], [x0, z0]]];
+        for (const [a, b] of edges) {
+          const key = [a, b].map((p) => p.map((v) => v.toFixed(2)).join(",")).sort().join("|");
+          if (seen.has(key) || onBoundary(a, b)) continue;
+          seen.add(key);
+          wall(a, b, inner);
+        }
+      }
+    }
+    // core
+    const { cx, cz, core } = TOWER;
+    const c: P2[] = [[cx - core.x + 0.15, cz - core.z + 0.15], [cx + core.x - 0.15, cz - core.z + 0.15], [cx + core.x - 0.15, cz + core.z - 0.15], [cx - core.x + 0.15, cz + core.z - 0.15]];
+    c.forEach((a, i) => wall(a, c[(i + 1) % 4], new THREE.Color("#6B7C8E")));
+
+    const wg = new THREE.BufferGeometry();
+    wg.setAttribute("position", new THREE.Float32BufferAttribute(wallPos, 3));
+    const walls = new THREE.Mesh(wg, new THREE.MeshBasicMaterial({ color: WALL, side: THREE.DoubleSide }));
+    walls.renderOrder = 3;
+    group.add(walls);
+    const lg = new LineSegmentsGeometry();
+    lg.setPositions(topSeg);
+    lg.setColors(topCol);
+    const lm = new LineMaterial({ color: 0xffffff, linewidth: 1.1, worldUnits: false, vertexColors: true, toneMapped: false });
+    const tops = new LineSegments2(lg, lm);
+    tops.renderOrder = 3;
+    group.add(tops);
+    return group;
+  }, [units, selected, y]);
+
+  useEffect(() => () => {
+    built.traverse((o) => {
+      const m = o as THREE.Mesh;
+      m.geometry?.dispose();
+      (Array.isArray(m.material) ? m.material : m.material ? [m.material] : []).forEach((x) => x.dispose());
+    });
+  }, [built]);
+
+  return (
+    <>
+      <primitive object={built} />
+      {selected.rooms.map((r, i) => {
+        const [x0, x1, z0, z1] = r.rect;
+        const small = (x1 - x0) * (z1 - z0) < 7;
+        return (
+          <Html key={i} position={[(x0 + x1) / 2, y + H + 0.3, (z0 + z1) / 2]} center zIndexRange={[20, 0]} style={{ pointerEvents: "none" }}>
+            <div className="whitespace-nowrap text-center font-mono uppercase leading-tight text-[#E8F3FA] [text-shadow:0_1px_6px_rgba(5,10,16,0.9)]">
+              <div className={small ? "text-[8px] tracking-[0.14em]" : "text-[9px] tracking-[0.18em]"}>{r.name}</div>
+              {!small && <div className="mt-0.5 text-[8px] tracking-[0.1em] text-[#8FD8F7]">{ftIn(x1 - x0)} × {ftIn(z1 - z0)}</div>}
+            </div>
+          </Html>
+        );
+      })}
+    </>
+  );
+}
