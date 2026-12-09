@@ -19,7 +19,7 @@ export type Key = { t: number; shot: Shot; ease?: Ease; arc?: number }; // ease/
 
 export type ChapterId = "opening" | "intro-approach" | "intro-entrance" | "intro-podium" | "flat-search" | "neighbourhood" | "connectivity";
 /** show: local chapter fractions [fade-in start, in end, fade-out start, out end] for the copy. */
-export type Chapter = { id: ChapterId; vh: number; kicker: string; title: string; body: string; show: [number, number, number, number]; nav: string };
+export type Chapter = { id: ChapterId; vh: number; kicker: string; title: string; body: string; show: [number, number, number, number]; nav: string; feature?: { slug: string; cta: string } };
 
 // Narrative: pitched to real estate developers. Every chapter shows a TourLo capability on the demo
 // tower and says what it does for their sales. The tower is an illustrative demo project.
@@ -31,27 +31,27 @@ export const CHAPTERS: Chapter[] = [
   { id: "intro-approach", vh: 120, kicker: "The platform",
     title: "This page is the drawing. TourLo is the building.",
     body: "Everything here is linework. In TourLo the same tower is photoreal, lit and explorable, running live rather than playing back a rendered film.",
-    show: [0.28, 0.45, 0.8, 0.94], nav: "Platform" },
+    show: [0.28, 0.45, 0.8, 0.94], nav: "Platform", feature: { slug: "photoreal", cta: "See it photoreal" } },
   { id: "intro-entrance", vh: 120, kicker: "The experience",
     title: "Let buyers arrive before it exists.",
     body: "From the street, through the drop-off and into the lobby, at the buyer's own pace, with your sales team guiding the walk.",
-    show: [0.3, 0.47, 0.8, 0.94], nav: "Experience" },
+    show: [0.3, 0.47, 0.8, 0.94], nav: "Experience", feature: { slug: "walkthrough", cta: "Take the walkthrough" } },
   { id: "intro-podium", vh: 120, kicker: "Built from your plans",
     title: "From your architect's files to true scale.",
     body: "We build the project from your drawings, podium to crown, so what buyers explore is the building you will actually deliver.",
-    show: [0.3, 0.47, 0.8, 0.94], nav: "Your plans" },
+    show: [0.3, 0.47, 0.8, 0.94], nav: "Your plans", feature: { slug: "build", cta: "See how we build it" } },
   { id: "flat-search", vh: 150, kicker: "Inventory",
     title: "Put your inventory on the building itself.",
     body: "Buyers choose by block and see where it sits, what it faces and what is still open, instead of decoding a price sheet.",
-    show: [0.32, 0.5, 0.86, 0.97], nav: "Inventory" },
+    show: [0.32, 0.5, 0.86, 0.97], nav: "Inventory", feature: { slug: "inventory", cta: "Explore the inventory" } },
   { id: "neighbourhood", vh: 160, kicker: "Location",
     title: "Sell the address, not just the floor plan.",
     body: "Hospitals, stations, schools and the seafront, mapped where they really are, so the location makes its own case.",
-    show: [0.4, 0.56, 0.9, 0.99], nav: "Location" },
+    show: [0.4, 0.56, 0.9, 0.99], nav: "Location", feature: { slug: "location", cta: "Explore the neighbourhood" } },
   { id: "connectivity", vh: 220, kicker: "Connectivity",
     title: "Show every minute you promise.",
     body: "Routes drawn from your actual gate along real streets and crossings, so a claim in the brochure becomes something buyers can see.",
-    show: [0.22, 0.38, 2, 3], nav: "Connectivity" },
+    show: [0.22, 0.38, 2, 3], nav: "Connectivity", feature: { slug: "connectivity", cta: "Trace every route" } },
 ];
 
 const D = (deg: number) => deg;

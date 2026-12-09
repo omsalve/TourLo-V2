@@ -10,6 +10,7 @@ export const CATEGORY_LABELS: Record<string, string> = {
 
 type Props = {
   ready: boolean;
+  hidden?: boolean;
   categories: string[];
   category: string;
   setCategory: (c: string) => void;
@@ -19,11 +20,25 @@ type Props = {
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
+/** Link into a feature's own page; the feature tab is built later, so for now it sets the hash. */
+function FeatureLink({ slug, cta }: { slug: string; cta: string }) {
+  return (
+    <a
+      href={`#feature-${slug}`}
+      data-feature={slug}
+      className="group inline-flex items-center gap-3 border-b border-white/25 pb-1.5 font-mono text-[11px] uppercase tracking-[0.22em] text-white/85 transition-colors hover:border-[#12A8DE] hover:text-white"
+    >
+      {cta}
+      <span aria-hidden className="text-[#12A8DE] transition-transform duration-300 group-hover:translate-x-1">→</span>
+    </a>
+  );
+}
+
 /**
  * The HTML layer over the canvas. All motion is driven from the damped timeline in one rAF loop
  * (direct style writes), so the copy moves in step with the camera.
  */
-export function SequenceOverlay({ ready, categories, category, setCategory, routeLabel, routeLengthM }: Props) {
+export function SequenceOverlay({ ready, hidden = false, categories, category, setCategory, routeLabel, routeLengthM }: Props) {
   const copy = useRef<(HTMLDivElement | null)[]>([]);
   const ticks = useRef<(HTMLButtonElement | null)[]>([]);
   const counter = useRef<HTMLSpanElement>(null);
@@ -72,7 +87,7 @@ export function SequenceOverlay({ ready, categories, category, setCategory, rout
   };
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-10 select-none text-[#E6EDF3]">
+    <div className={`pointer-events-none fixed inset-0 z-10 select-none text-[#E6EDF3] transition-opacity duration-700 ${hidden ? "opacity-0 [&_*]:!pointer-events-none" : "opacity-100"}`}>
       {/* veil until the map is in */}
       <div className={`absolute inset-0 bg-[#0E1116] transition-opacity duration-[1600ms] ease-out ${ready ? "opacity-0" : "opacity-100"}`} />
 
@@ -161,12 +176,15 @@ export function SequenceOverlay({ ready, categories, category, setCategory, rout
               <span className="text-[10px] tracking-[0.24em] text-white/45">on foot to {routeLabel}</span>
             </div>
           )}
+          {c.feature && c.id !== "connectivity" && (
+            <div className="mt-8"><FeatureLink {...c.feature} /></div>
+          )}
           {c.id === "connectivity" && (
-            <div className="mt-8 flex flex-wrap items-center gap-4">
+            <div className="mt-8 flex flex-wrap items-center gap-x-7 gap-y-4">
               <a href="#demo" className="rounded-full bg-gradient-to-r from-[#0068D6] to-[#12A8DE] px-5 py-2.5 font-mono text-[11px] uppercase tracking-[0.22em] text-white transition-opacity hover:opacity-90">
                 Book a demo
               </a>
-              <span className="text-[13px] text-white/50">Bring us your next launch.</span>
+              {c.feature && <FeatureLink {...c.feature} />}
             </div>
           )}
         </div>
