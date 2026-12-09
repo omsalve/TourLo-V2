@@ -11,6 +11,12 @@ import { SurfGround, type RippleState } from "./SurfGround";
 import { loadOsmScene, type OsmScene } from "@/lib/blueprint/osmData";
 import { syncLineResolution } from "@/lib/blueprint/lines";
 import { GLOW, SCENE } from "@/lib/blueprint/theme";
+import { CameraRig } from "@/components/sequence/CameraRig";
+import { SmoothScroll } from "@/components/sequence/SmoothScroll";
+import { SequenceOverlay } from "@/components/sequence/SequenceOverlay";
+import { useSeqValue } from "@/components/sequence/useSeqValue";
+import { buildKeys, CUES } from "@/lib/sequence/timeline";
+import { seq, smooth, TOTAL_VH } from "@/lib/sequence/store";
 
 const M = (f: string) => MODEL_BASE + f;
 const ALL_MODELS = [
@@ -21,7 +27,7 @@ const ALL_MODELS = [
 if (typeof window !== "undefined") for (const f of ALL_MODELS) useGLTF.preload(M(f), false, true);
 
 export type ViewPreset = "seafront" | "hero" | "backbay" | "full" | "horizon";
-/** Inspection camera presets (the scroll camera replaces these later). */
+/** Inspection camera presets (the cinematic camera rail replaces these in the sequence work). */
 function CameraPresets({ preset, osm }: { preset: ViewPreset; osm: OsmScene | null | undefined }) {
   const { camera, controls } = useThree();
   useEffect(() => {
@@ -59,12 +65,27 @@ function SchematicFallback({ showRoute }: { showRoute: boolean }) {
   );
 }
 
+const LANDMARK_NAMES: Record<string, string> = {
+  bombay_hospital: "Bombay Hospital", wr_hq_churchgate: "Western Railway HQ", churchgate_station: "Churchgate Station",
+  eros_cinema: "Eros Cinema", wankhede_stadium: "Wankhede Stadium", cathedral_school: "Cathedral School",
+};
+
+/**
+ * The site: a scroll-driven cinematic sequence over the blueprint city.
+ * `?dev` (or `?view=…`) opens the inspector instead: free camera, layer toggles, route buttons.
+ */
 export default function BlueprintScene() {
+  const [dev] = useState(() => {
+    if (typeof window === "undefined") return false;
+    const q = new URLSearchParams(window.location.search);
+    return q.has("dev") || q.has("view");
+  });
   const [osm, setOsm] = useState<OsmScene | null | undefined>(undefined);
   const [layers, setLayers] = useState<LayerToggles>({ buildings: true, roads: true, sea: true, rail: true, grid: true });
   const [activeRoute, setActiveRoute] = useState<string | null>("churchgate_station");
   const [xray, setXray] = useState(false);
   const [showLandmarks, setShowLandmarks] = useState(true);
+  const [category, setCategory] = useState("all");
   const [preset, setPreset] = useState<ViewPreset>(() => {
     if (typeof window === "undefined") return "hero";
     const v = new URLSearchParams(window.location.search).get("view");
@@ -78,40 +99,77 @@ export default function BlueprintScene() {
     ripple.current = { ...ripple.current, origin: e ? [e[0], e[2]] : [-21.6, 0], start: performance.now() };
   };
 
+  // sequence phases (discrete, re-render only on change)
+  const hoodOn = useSeqValue((t) => t >= CUES.hoodGlow[0] && t <= CUES.hoodGlow[1], !dev);
+  const connectOn = useSeqValue((t) => t >= CUES.route[0] - 0.04, !dev);
+  const seqRoute = osm === undefined ? null : buildKeys(osm).routeId;
+
   const hero = osm?.placements.hero;
-  const route = osm?.routes.find((r) => r.to === activeRoute) ?? null;
+  const routeId = dev ? activeRoute : seqRoute;
+  const route = osm?.routes.find((r) => r.to === routeId) ?? null;
+  const categories = osm ? [...new Set(osm.placements.landmarks.map((l) => l.category))] : [];
+  const landmarkState = (id: string, cat: string) => {
+    if (dev) return { visible: showLandmarks, glow: id === activeRoute };
+    const inCat = category === "all" || cat === category;
+    return { visible: !(hoodOn && !inCat), glow: (hoodOn && inCat) || (connectOn && id === seqRoute) };
+  };
+  const routeProgress = () => smooth(CUES.route[0], CUES.route[1], seq.t);
 
   return (
-    <div className="fixed inset-0" style={{ background: SCENE.background }}>
-      <Canvas
-        flat
-        dpr={[1, 2]}
-        gl={{ antialias: true, powerPreference: "high-performance" }}
-        camera={{ fov: 30, near: 2, far: 40000, position: [650, 1450, 1150] }}
-      >
-        <color attach="background" args={[SCENE.background]} />
-        <LineResolution />
-        <CameraPresets preset={preset} osm={osm} />
-        <Suspense fallback={null}>
-          {osm && <OsmLayers osm={osm} layers={layers} />}
-          {osm?.surf && <SurfGround osm={osm} ripple={ripple} visible={layers.sea} />}
-          <BlueprintModel url={M("tourlo_hero_v01.glb")} position={hero?.position} rotationY={hero?.rotationY} glow xray={xray} name="hero" />
-          {osm && showLandmarks && osm.placements.landmarks.map((l) => (
-            <BlueprintModel key={l.id} name={l.id} url={M(l.model)} position={l.position} rotationY={l.rotationY} glow={l.id === activeRoute} />
-          ))}
-          {osm && route && <RouteLine route={route} />}
-          {osm === null && <SchematicFallback showRoute={activeRoute !== null} />}
-        </Suspense>
-        <MapControls makeDefault enableDamping dampingFactor={0.08} maxPolarAngle={1.42} minDistance={40} maxDistance={16000} target={[-120, 0, -120]} />
-        <EffectComposer multisampling={4}>
-          <Bloom mipmapBlur intensity={GLOW.bloom.intensity} luminanceThreshold={GLOW.bloom.threshold} luminanceSmoothing={GLOW.bloom.smoothing} radius={GLOW.bloom.radius} />
-        </EffectComposer>
-      </Canvas>
-      <Hud
-        osm={osm} layers={layers} setLayers={setLayers} activeRoute={activeRoute} setActiveRoute={setActiveRoute}
-        xray={xray} setXray={setXray} showLandmarks={showLandmarks} setShowLandmarks={setShowLandmarks}
-        preset={preset} setPreset={setPreset} onRipple={osm?.surf ? sendRipple : undefined}
-      />
-    </div>
+    <>
+      <div className="fixed inset-0" style={{ background: SCENE.background }}>
+        <Canvas
+          flat
+          dpr={[1, 2]}
+          gl={{ antialias: true, powerPreference: "high-performance" }}
+          camera={{ fov: 30, near: 2, far: 40000, position: [650, 1450, 1150] }}
+        >
+          <color attach="background" args={[SCENE.background]} />
+          <LineResolution />
+          {dev && <CameraPresets preset={preset} osm={osm} />}
+          {!dev && osm !== undefined && <CameraRig osm={osm} onRipple={osm?.surf ? sendRipple : () => {}} />}
+          <Suspense fallback={null}>
+            {osm && <OsmLayers osm={osm} layers={layers} />}
+            {osm?.surf && <SurfGround osm={osm} ripple={ripple} visible={layers.sea} />}
+            <BlueprintModel url={M("tourlo_hero_v01.glb")} position={hero?.position} rotationY={hero?.rotationY} glow xray={xray} name="hero" />
+            {osm && osm.placements.landmarks.map((l) => {
+              const st = landmarkState(l.id, l.category);
+              return (
+                <group key={l.id} visible={st.visible}>
+                  <BlueprintModel name={l.id} url={M(l.model)} position={l.position} rotationY={l.rotationY} glow={st.glow} />
+                </group>
+              );
+            })}
+            {osm && route && (dev ? <RouteLine route={route} /> : connectOn && <RouteLine route={route} progress={routeProgress} />)}
+            {osm === null && <SchematicFallback showRoute={dev ? activeRoute !== null : connectOn} />}
+          </Suspense>
+          {dev && <MapControls makeDefault enableDamping dampingFactor={0.08} maxPolarAngle={1.42} minDistance={40} maxDistance={16000} target={[-120, 0, -120]} />}
+          <EffectComposer multisampling={4}>
+            <Bloom mipmapBlur intensity={GLOW.bloom.intensity} luminanceThreshold={GLOW.bloom.threshold} luminanceSmoothing={GLOW.bloom.smoothing} radius={GLOW.bloom.radius} />
+          </EffectComposer>
+        </Canvas>
+        {dev && (
+          <Hud
+            osm={osm} layers={layers} setLayers={setLayers} activeRoute={activeRoute} setActiveRoute={setActiveRoute}
+            xray={xray} setXray={setXray} showLandmarks={showLandmarks} setShowLandmarks={setShowLandmarks}
+            preset={preset} setPreset={setPreset} onRipple={osm?.surf ? sendRipple : undefined}
+          />
+        )}
+      </div>
+      {!dev && (
+        <>
+          <SmoothScroll />
+          <SequenceOverlay
+            ready={osm !== undefined}
+            categories={categories}
+            category={category}
+            setCategory={setCategory}
+            routeLabel={(seqRoute && LANDMARK_NAMES[seqRoute]) || "the station"}
+            routeLengthM={route?.lengthM ?? null}
+          />
+          <div aria-hidden style={{ height: `${TOTAL_VH}vh` }} />
+        </>
+      )}
+    </>
   );
 }
