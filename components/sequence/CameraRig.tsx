@@ -42,3 +42,95 @@ function sample(keys: Key[], t: number): Pose {
     shiftY: lerp(a.shiftY, b.shiftY, e),
   };
 }
+
+/**
+ * Scroll-driven camera. The scroll gives a timeline position; the camera chases it with exponential
+ * damping (on top of Lenis), so a flick glides and a stop settles. Small handheld drift, pointer
+ * parallax and a speed-linked lens breathe sit on top; all are off with reduced motion.
+ */
+export function CameraRig({ osm, onRipple }: { osm: OsmScene | null; onRipple: () => void }) {
+  const size = useThree((st) => st.size);
+  const { keys } = useMemo(() => buildKeys(osm), [osm]);
+  const pointer = useRef({ x: 0, y: 0, sx: 0, sy: 0 });
+  const state = useRef({ start: -1, armed: true, fovKick: 0, reduced: false });
+  const tmp = useMemo(() => ({ target: new THREE.Vector3(), pos: new THREE.Vector3() }), []);
+
+  useEffect(() => {
+    state.current.reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const move = (e: PointerEvent) => {
+      pointer.current.x = (e.clientX / window.innerWidth) * 2 - 1;
+      pointer.current.y = (e.clientY / window.innerHeight) * 2 - 1;
+    };
+    window.addEventListener("pointermove", move, { passive: true });
+    return () => window.removeEventListener("pointermove", move);
+  }, []);
+
+  useFrame((three, rawDt) => {
+    const dt = Math.min(rawDt, 1 / 20);
+    const cam = three.camera as THREE.PerspectiveCamera;
+    const s = state.current, now = three.clock.elapsedTime;
+    if (s.start < 0) s.start = now;
+
+    // chase the scroll
+    const prev = seq.t;
+    seq.t += (seq.raw - seq.t) * (1 - Math.exp(-dt * (s.reduced ? 12 : 3.6)));
+    if (Math.abs(seq.raw - seq.t) < 1e-5) seq.t = seq.raw;
+    seq.velocity += ((seq.t - prev) / Math.max(dt, 1e-4) - seq.velocity) * (1 - Math.exp(-dt * 6));
+    const t = seq.t;
+    const p = sample(keys, t);
+
+    // establishing move on load: settle down into the opening frame
+    const intro = s.reduced ? 1 : 1 - Math.pow(1 - Math.min(1, (now - s.start) / 3.6), 3);
+    const iw = (1 - intro) * (1 - smooth(0, 0.06, t));
+    p.dist *= 1 + 0.85 * iw; p.el += 9 * iw; p.az -= 28 * iw;
+
+    // portrait: no side framing, pull back, lift the subject
+    const aspect = size.width / size.height;
+    if (aspect < 1) {
+      const k = Math.min(1.8, Math.max(1, 0.8 / aspect));
+      p.dist *= k; p.shiftY += p.shiftX ? 0.32 : 0; p.shiftX = 0;
+    }
+
+    // pointer parallax and handheld drift
+    const pt = pointer.current, pk = 1 - Math.exp(-dt * 2.5);
+    pt.sx += ((s.reduced ? 0 : pt.x) - pt.sx) * pk; pt.sy += ((s.reduced ? 0 : pt.y) - pt.sy) * pk;
+    p.az += pt.sx * 1.6; p.el -= pt.sy * 1.0;
+    const hh = s.reduced ? 0 : 1, amp = p.dist * 0.0016 * hh;
+    const nx = Math.sin(now * 0.31) * 0.6 + Math.sin(now * 0.73 + 1.3) * 0.4;
+    const ny = Math.sin(now * 0.27 + 2.1) * 0.6 + Math.sin(now * 0.61) * 0.4;
+    const nr = Math.sin(now * 0.19 + 0.7) * 0.18 * hh;
+
+    // speed breathes the lens a little: fast scroll widens, stopping settles
+    const kick = s.reduced ? 0 : Math.max(-1, Math.min(1.5, seq.velocity)) * 3.2;
+    s.fovKick += (kick - s.fovKick) * (1 - Math.exp(-dt * 4));
+
+    const az = p.az * DEG, el = p.el * DEG;
+    tmp.target.set(p.target[0] + nx * amp, p.target[1] + ny * amp * 0.6, p.target[2]);
+    tmp.pos.set(
+      tmp.target.x + p.dist * Math.cos(el) * Math.sin(az),
+      tmp.target.y + p.dist * Math.sin(el),
+      tmp.target.z + p.dist * Math.cos(el) * Math.cos(az),
+    );
+    cam.position.copy(tmp.pos);
+    seq.altitude = tmp.pos.y;
+    seq.heading = (((-p.az) % 360) + 360) % 360;
+    cam.up.set(0, 1, 0);
+    cam.lookAt(tmp.target);
+    cam.rotateZ((p.roll + nr) * DEG);
+    cam.fov = p.fov + s.fovKick;
+    cam.near = Math.min(30, Math.max(0.5, p.dist * 0.004));
+    cam.far = 40000;
+    cam.updateProjectionMatrix();
+    // lens shift: frames the subject off-centre without turning the camera
+    cam.projectionMatrix.elements[8] = -p.shiftX;
+    cam.projectionMatrix.elements[9] = -p.shiftY;
+    cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+
+    // the one ripple from the entrance, as the opening lands
+    if (s.armed && t >= CUES.ripple) {
+      onRipple();
+      s.armed = false;
+    } else if (!s.armed && t < CUES.ripple - 0.2) s.armed = true;
+  });
+  return null;
+}
