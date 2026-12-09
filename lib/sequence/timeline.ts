@@ -21,15 +21,37 @@ export type ChapterId = "opening" | "intro-approach" | "intro-entrance" | "intro
 /** show: local chapter fractions [fade-in start, in end, fade-out start, out end] for the copy. */
 export type Chapter = { id: ChapterId; vh: number; kicker: string; title: string; body: string; show: [number, number, number, number]; nav: string };
 
-// Placeholder copy: the layout leaves room for it; final words come later.
+// Narrative: pitched to real estate developers. Every chapter shows a TourLo capability on the demo
+// tower and says what it does for their sales. The tower is an illustrative demo project.
 export const CHAPTERS: Chapter[] = [
-  { id: "opening", vh: 340, kicker: "TourLo", title: "South Bombay, drawn to scale.", body: "From the Sea Link to Churchgate, every street, every seawall, every block.", show: [-1, -0.5, 0.05, 0.14], nav: "Opening" },
-  { id: "intro-approach", vh: 120, kicker: "The residence", title: "A tower on Marine Drive.", body: "Twenty-four floors facing the Arabian Sea, wrapped in continuous balconies.", show: [0.28, 0.45, 0.8, 0.94], nav: "Residence" },
-  { id: "intro-entrance", vh: 120, kicker: "Arrival", title: "Off the promenade, into the porch.", body: "A drop-off canopy and a gated court between the sea road and the lobby.", show: [0.3, 0.47, 0.8, 0.94], nav: "Arrival" },
-  { id: "intro-podium", vh: 120, kicker: "The plan", title: "One building, read like a drawing.", body: "Podium, tower and crown: every line on this page is the real building.", show: [0.3, 0.47, 0.8, 0.94], nav: "Plan" },
-  { id: "flat-search", vh: 150, kicker: "Find a home", title: "Choose by block, not by number.", body: "Select a part of the building to see what it holds.", show: [0.32, 0.5, 0.86, 0.97], nav: "Find a home" },
-  { id: "neighbourhood", vh: 160, kicker: "Around you", title: "The city at walking distance.", body: "Hospitals, stations, schools and the waterfront, placed where they really are.", show: [0.4, 0.56, 0.9, 0.99], nav: "Neighbourhood" },
-  { id: "connectivity", vh: 220, kicker: "Connectivity", title: "From your door to the station.", body: "Walk the actual route: footpaths, crossings and corners, measured on the map.", show: [0.22, 0.38, 2, 3], nav: "Connectivity" },
+  { id: "opening", vh: 340, kicker: "TourLo for real estate developers",
+    title: "Sell it before the first slab is poured.",
+    body: "TourLo turns your drawings into a real-time, photoreal world on Unreal Engine 5, set inside the real city around your site.",
+    show: [-1, -0.5, 0.05, 0.14], nav: "Opening" },
+  { id: "intro-approach", vh: 120, kicker: "The platform",
+    title: "This page is the drawing. TourLo is the building.",
+    body: "Everything here is linework. In TourLo the same tower is photoreal, lit and explorable, running live rather than playing back a rendered film.",
+    show: [0.28, 0.45, 0.8, 0.94], nav: "Platform" },
+  { id: "intro-entrance", vh: 120, kicker: "The experience",
+    title: "Let buyers arrive before it exists.",
+    body: "From the street, through the drop-off and into the lobby, at the buyer's own pace, with your sales team guiding the walk.",
+    show: [0.3, 0.47, 0.8, 0.94], nav: "Experience" },
+  { id: "intro-podium", vh: 120, kicker: "Built from your plans",
+    title: "From your architect's files to true scale.",
+    body: "We build the project from your drawings, podium to crown, so what buyers explore is the building you will actually deliver.",
+    show: [0.3, 0.47, 0.8, 0.94], nav: "Your plans" },
+  { id: "flat-search", vh: 150, kicker: "Inventory",
+    title: "Put your inventory on the building itself.",
+    body: "Buyers choose by block and see where it sits, what it faces and what is still open, instead of decoding a price sheet.",
+    show: [0.32, 0.5, 0.86, 0.97], nav: "Inventory" },
+  { id: "neighbourhood", vh: 160, kicker: "Location",
+    title: "Sell the address, not just the floor plan.",
+    body: "Hospitals, stations, schools and the seafront, mapped where they really are, so the location makes its own case.",
+    show: [0.4, 0.56, 0.9, 0.99], nav: "Location" },
+  { id: "connectivity", vh: 220, kicker: "Connectivity",
+    title: "Show every minute you promise.",
+    body: "Routes drawn from your actual gate along real streets and crossings, so a claim in the brochure becomes something buyers can see.",
+    show: [0.22, 0.38, 2, 3], nav: "Connectivity" },
 ];
 
 const D = (deg: number) => deg;
