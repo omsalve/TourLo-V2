@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
+import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import type { OsmScene, Route } from "@/lib/blueprint/osmData";
 import { lift2D, makeSegments } from "@/lib/blueprint/lines";
@@ -89,8 +90,8 @@ export function OsmLayers({ osm, layers }: { osm: OsmScene; layers: LayerToggles
   );
 }
 
-/** A route as a glowing polyline (draw-on comes later). */
-export function RouteLine({ route }: { route: Route }) {
+/** A route as a glowing polyline. With `progress`, it draws on from the entrance (0..1, read per frame). */
+export function RouteLine({ route, progress }: { route: Route; progress?: () => number }) {
   const obj = useMemo(() => {
     const p = route.points, seg: number[] = [];
     for (let i = 1; i < p.length; i++) seg.push(...p[i - 1], ...p[i]);
@@ -99,5 +100,13 @@ export function RouteLine({ route }: { route: Route }) {
     s.renderOrder = 3;
     return s;
   }, [route]);
-  return <primitive object={obj} />;
+  const ref = useRef<THREE.Mesh>(null);
+  useFrame(() => {
+    const o = ref.current;
+    if (!progress || !o) return;
+    const k = Math.min(1, Math.max(0, progress()));
+    o.visible = k > 0.001;
+    (o.geometry as unknown as { instanceCount: number }).instanceCount = Math.max(1, Math.ceil((route.points.length - 1) * k));
+  });
+  return <primitive ref={ref} object={obj} />;
 }
