@@ -122,3 +122,125 @@ function penthouseOutline(side: 1 | -1): P2[] {
   else if (iR === last && iL === 0) pts.push(...rev);
   return pts.map(([x, z]) => [x, z * side] as P2);
 }
+
+// Room layouts, tower-relative, +z half. Names in plan caps, rects x0 x1 z0 z1.
+const ROOMS_A: Room[] = [
+  { name: "Living / Dining", rect: [-9.2, -4.4, 0.15, 8.2] },
+  { name: "Master bedroom", rect: [-9.2, -4.4, 8.2, 13.2] },
+  { name: "Bedroom 2", rect: [-4.4, 1.35, 9.8, 13.2] },
+  { name: "Bath", rect: [-4.4, -1.6, 8.0, 9.8] },
+  { name: "Bath", rect: [-1.6, 1.35, 8.0, 9.8] },
+  { name: "Kitchen", rect: [-4.4, -1.2, 4.15, 8.0] },
+  { name: "Bedroom 3", rect: [-1.2, 1.35, 4.15, 8.0] },
+  { name: "Foyer", rect: [-4.4, -3.15, 0.15, 4.15] },
+];
+const ROOMS_B: Room[] = [
+  { name: "Living / Dining", rect: [5.0, 9.2, 0.15, 8.0] },
+  { name: "Master bedroom", rect: [5.0, 9.2, 8.0, 13.2] },
+  { name: "Bedroom 2", rect: [1.65, 5.0, 9.8, 13.2] },
+  { name: "Bath", rect: [1.65, 3.3, 8.0, 9.8] },
+  { name: "Bath", rect: [3.3, 5.0, 8.0, 9.8] },
+  { name: "Kitchen", rect: [1.65, 5.0, 4.15, 8.0] },
+  { name: "Foyer", rect: [3.15, 5.0, 0.15, 4.15] },
+];
+const RENAME_P: Record<string, string> = { "B:Living / Dining": "Family lounge", "B:Master bedroom": "Bedroom 4", "B:Bedroom 2": "Study", "B:Kitchen": "Utility", "B:Foyer": "Staff" };
+
+function roomsFor(type: UnitType, side: 1 | -1, ox: number, oz: number): Room[] {
+  const src: [string, Room][] = type === "A" ? ROOMS_A.map((r) => ["A", r]) : type === "B" ? ROOMS_B.map((r) => ["B", r]) : [...ROOMS_A.map((r) => ["A", r] as [string, Room]), ...ROOMS_B.map((r) => ["B", r] as [string, Room])];
+  return src.map(([t, r]) => {
+    const [x0, x1, z0, z1] = r.rect;
+    const za = z0 * side + oz, zb = z1 * side + oz;
+    return { name: (type === "P" && RENAME_P[`${t}:${r.name}`]) || r.name, rect: [x0 + ox, x1 + ox, Math.min(za, zb), Math.max(za, zb)] };
+  });
+}
+
+/** Small deterministic PRNG so the demo inventory is the same on every load. */
+function mulberry32(seed: number) {
+  return () => {
+    seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Compass facing of a hero-local outward normal, given the hero's rotation. */
+function facingOf(nx: number, nz: number, rotY: number): Facing {
+  const x = nx * Math.cos(rotY) + nz * Math.sin(rotY);
+  const z = -nx * Math.sin(rotY) + nz * Math.cos(rotY);
+  const h = ((Math.atan2(x, -z) * 180) / Math.PI + 360) % 360; // 0 = north, clockwise
+  return (["N", "E", "S", "W"] as Facing[])[Math.round(h / 90) % 4];
+}
+
+export function buildInventory(rotY: number) {
+  const { cx, cz, podium, floorH, floors } = TOWER;
+  const rand = mulberry32(20261211);
+  const units: Unit[] = [];
+  const shapes = new Map<string, P2[]>();
+  const shape = (type: UnitType, side: 1 | -1) => {
+    const k = type + side;
+    if (!shapes.has(k)) shapes.set(k, (type === "P" ? penthouseOutline(side) : outlineFor(type, side)).map(([x, z]) => [x + cx, z + cz] as P2));
+    return shapes.get(k)!;
+  };
+  for (let f = 1; f <= floors; f++) {
+    const plan: [UnitType, 1 | -1][] = f >= floors - 1 ? [["P", -1], ["P", 1]] : [["A", -1], ["A", 1], ["B", 1], ["B", -1]];
+    plan.forEach(([type, side], i) => {
+      const outline = shape(type, side);
+      const sqft = Math.round((area(outline) * SQFT) / 5) * 5;
+      const faces: Facing[] = [];
+      if (type !== "B") faces.push(facingOf(-1, 0, rotY));
+      if (type !== "A") faces.push(facingOf(1, 0, rotY));
+      faces.push(facingOf(0, side, rotY));
+      const sea = type !== "B";
+      const rate = 58000 + 600 * f; // ₹ per sq ft, rising with height
+      const price = (sqft * rate * (sea ? 1.12 : 1) * (type === "P" ? 1.15 : 1)) / 1e7;
+      const r = rand();
+      const pSold = 0.1 + 0.012 * f + (sea ? 0.08 : 0);
+      const status: Status = r < pSold ? "sold" : r < pSold + 0.17 ? "reserved" : "available";
+      const y0 = podium + (f - 1) * floorH;
+      units.push({
+        id: `${f}${String(i + 1).padStart(2, "0")}`,
+        index: units.length, floor: f, type, side,
+        areaSqft: sqft, priceCr: Math.round(price * 100) / 100,
+        beds: type === "A" ? 3 : type === "B" ? 2 : 4,
+        baths: type === "A" ? 3 : type === "B" ? 2 : 4,
+        facing: [...new Set(faces)],
+        status, y0: y0 + 0.14, y1: y0 + floorH - 0.24,
+        outline, centroid: centroidOf(outline),
+        rooms: roomsFor(type, side, cx, cz),
+      });
+    });
+  }
+  return { units, floorY: (f: number) => podium + (f - 1) * floorH };
+}
+
+export type Filters = {
+  area: [number, number];
+  budget: [number, number];
+  beds: number[];
+  baths: number[];
+  facing: Facing[];
+  status: Status[];
+};
+export const AREA_RANGE: [number, number] = [900, 2400];
+export const BUDGET_RANGE: [number, number] = [5, 25];
+export const DEFAULT_FILTERS: Filters = { area: AREA_RANGE, budget: BUDGET_RANGE, beds: [], baths: [], facing: [], status: [] };
+
+export function matches(u: Unit, f: Filters) {
+  return u.areaSqft >= f.area[0] && u.areaSqft <= f.area[1]
+    && u.priceCr >= f.budget[0] && u.priceCr <= f.budget[1]
+    && (!f.beds.length || f.beds.includes(u.beds))
+    && (!f.baths.length || f.baths.includes(u.baths))
+    && (!f.facing.length || u.facing.some((d) => f.facing.includes(d)))
+    && (!f.status.length || f.status.includes(u.status));
+}
+
+export const fmtCr = (v: number) => `₹ ${v.toFixed(2)} Cr`;
+export const fmtSqft = (v: number) => `${v.toLocaleString("en-IN")} sq ft`;
+/** Metres to a plan dimension like 15'9". */
+export function ftIn(m: number) {
+  const inches = Math.round(m * 39.3701);
+  return `${Math.floor(inches / 12)}'${inches % 12}"`;
+}
+export const STATUS_LABEL: Record<Status, string> = { available: "Available", reserved: "Reserved", sold: "Sold" };
+export const STATUS_HEX: Record<Status, string> = { available: "#2BB6F0", reserved: "#F2B544", sold: "#F0565E" };
