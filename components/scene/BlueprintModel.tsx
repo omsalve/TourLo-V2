@@ -54,14 +54,35 @@ type Props = {
   glow?: boolean;
   xray?: boolean;
   name?: string;
+  /** Unit-search mode: tower fill hidden, tower lines faded, so the unit volumes read as the building. */
+  ghost?: boolean;
+  /** Clips everything above this plane (cutaway to an open floor). */
+  clipPlane?: THREE.Plane;
 };
 
-export function BlueprintModel({ url, position = [0, 0, 0], rotationY = 0, glow = false, xray = false, name }: Props) {
+export function BlueprintModel({ url, position = [0, 0, 0], rotationY = 0, glow = false, xray = false, name, ghost = false, clipPlane }: Props) {
   const { scene } = useGLTF(url, false, true);
   const object = useMemo(() => toBlueprint(scene.clone(true), glow), [scene, glow]);
   useEffect(() => {
     object.traverse((o) => { if (o.userData.tl_tier === "Xray") o.visible = xray; });
   }, [object, xray]);
+  useEffect(() => {
+    object.traverse((o) => {
+      const mat = (o as THREE.Mesh).material as THREE.Material | undefined;
+      if (!mat) return;
+      mat.clippingPlanes = clipPlane ? [clipPlane] : null;
+      const tower = typeof o.userData.tl_part === "string" && o.userData.tl_part.endsWith("_Tower");
+      if (!tower) return;
+      if (o.userData.tl_role === "fill") o.visible = !ghost;
+      else if (o.userData.tl_tier !== "Xray") {
+        const lm = mat as THREE.Material & { opacity: number };
+        lm.transparent = ghost;
+        lm.opacity = ghost ? 0.16 : 1;
+        lm.depthWrite = !ghost;
+        lm.needsUpdate = true;
+      }
+    });
+  }, [object, ghost, clipPlane]);
   return <primitive object={object} position={position} rotation-y={rotationY} name={name} />;
 }
 
