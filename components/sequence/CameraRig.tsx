@@ -17,6 +17,7 @@ const EASE: Record<Ease, (u: number) => number> = {
 const wrap = (d: number) => ((((d + 180) % 360) + 360) % 360) - 180;
 const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
 const DEG = Math.PI / 180;
+const introState = { played: false }; // the establishing move runs once per page load
 
 type Pose = Required<Shot>;
 const full = (s: Shot): Pose => ({ roll: 0, shiftX: 0, shiftY: 0, ...s });
@@ -52,8 +53,9 @@ export function CameraRig({ osm, onRipple }: { osm: OsmScene | null; onRipple: (
   const size = useThree((st) => st.size);
   const { keys } = useMemo(() => buildKeys(osm), [osm]);
   const pointer = useRef({ x: 0, y: 0, sx: 0, sy: 0 });
-  const state = useRef({ start: -1, armed: true, fovKick: 0, reduced: false });
-  const tmp = useMemo(() => ({ target: new THREE.Vector3(), pos: new THREE.Vector3() }), []);
+  const state = useRef({ start: -1, armed: true, fovKick: 0, reduced: false, intro: !introState.played, from: false });
+  const tmp = useMemo(() => ({ target: new THREE.Vector3(), pos: new THREE.Vector3(), fromPos: new THREE.Vector3(), fromQuat: new THREE.Quaternion() }), []);
+  useEffect(() => { introState.played = true; }, []);
 
   useEffect(() => {
     state.current.reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -69,7 +71,11 @@ export function CameraRig({ osm, onRipple }: { osm: OsmScene | null; onRipple: (
     const dt = Math.min(rawDt, 1 / 20);
     const cam = three.camera as THREE.PerspectiveCamera;
     const s = state.current, now = three.clock.elapsedTime;
-    if (s.start < 0) s.start = now;
+    if (s.start < 0) {
+      s.start = now;
+      // coming back from a feature view: glide from the current pose instead of cutting
+      if (!s.intro) { tmp.fromPos.copy(cam.position); tmp.fromQuat.copy(cam.quaternion); s.from = true; }
+    }
 
     // chase the scroll
     const prev = seq.t;
@@ -80,7 +86,7 @@ export function CameraRig({ osm, onRipple }: { osm: OsmScene | null; onRipple: (
     const p = sample(keys, t);
 
     // establishing move on load: settle down into the opening frame
-    const intro = s.reduced ? 1 : 1 - Math.pow(1 - Math.min(1, (now - s.start) / 3.6), 3);
+    const intro = s.reduced || !s.intro ? 1 : 1 - Math.pow(1 - Math.min(1, (now - s.start) / 3.6), 3);
     const iw = (1 - intro) * (1 - smooth(0, 0.06, t));
     p.dist *= 1 + 0.85 * iw; p.el += 9 * iw; p.az -= 28 * iw;
 
@@ -117,6 +123,13 @@ export function CameraRig({ osm, onRipple }: { osm: OsmScene | null; onRipple: (
     cam.up.set(0, 1, 0);
     cam.lookAt(tmp.target);
     cam.rotateZ((p.roll + nr) * DEG);
+    const back = s.from ? Math.min(1, (now - s.start) / 1.8) : 1;
+    if (back < 1) {
+      const k = back < 0.5 ? 4 * back ** 3 : 1 - Math.pow(-2 * back + 2, 3) / 2;
+      cam.position.lerpVectors(tmp.fromPos, cam.position, k);
+      cam.quaternion.slerpQuaternions(tmp.fromQuat, cam.quaternion.clone(), k);
+      p.shiftX *= k; p.shiftY *= k;
+    } else s.from = false;
     cam.fov = p.fov + s.fovKick;
     cam.near = Math.min(30, Math.max(0.5, p.dist * 0.004));
     cam.far = 40000;
