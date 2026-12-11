@@ -1,8 +1,12 @@
 "use client";
 
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { useGLTF } from "@react-three/drei";
+import { useFrame } from "@react-three/fiber";
+import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
+import { patchRevealDeep } from "@/lib/blueprint/reveal";
+import { smoothDamp, spring } from "@/lib/anim";
 import { makeSegments } from "@/lib/blueprint/lines";
 import { SCENE, TIERS } from "@/lib/blueprint/theme";
 
@@ -51,39 +55,90 @@ type Props = {
   url: string;
   position?: [number, number, number];
   rotationY?: number;
+  /** Glow on the main linework; changes ease in and out instead of switching. */
   glow?: boolean;
+  /** Fades the whole model in and out. */
+  visible?: boolean;
   xray?: boolean;
   name?: string;
   /** Unit-search mode: tower fill hidden, tower lines faded, so the unit volumes read as the building. */
   ghost?: boolean;
   /** Clips everything above this plane (cutaway to an open floor). */
   clipPlane?: THREE.Plane;
+  /** Draw-in on load: "height" builds up from the ground, "radial" arrives with the city wave. */
+  reveal?: "radial" | "height";
 };
 
-export function BlueprintModel({ url, position = [0, 0, 0], rotationY = 0, glow = false, xray = false, name, ghost = false, clipPlane }: Props) {
+type Built = {
+  root: THREE.Object3D;
+  glowMats: LineMaterial[];
+  lines: { mat: LineMaterial; tower: boolean }[];
+  fills: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; tower: boolean }[];
+};
+
+function build(scene: THREE.Object3D, reveal?: "radial" | "height"): Built {
+  const root = toBlueprint(scene.clone(true), true);
+  if (reveal) patchRevealDeep(root, reveal);
+  const out: Built = { root, glowMats: [], lines: [], fills: [] };
+  root.userData.tlBuilt = out;
+  root.traverse((o) => {
+    const tower = typeof o.userData.tl_part === "string" && o.userData.tl_part.endsWith("_Tower");
+    const mat = (o as THREE.Mesh).material;
+    if (mat instanceof LineMaterial) {
+      if (o.userData.tl_tier === "Xray") return;
+      out.lines.push({ mat, tower });
+      if (mat.vertexColors) out.glowMats.push(mat);
+    } else if (mat instanceof THREE.MeshBasicMaterial) {
+      out.fills.push({ mesh: o as THREE.Mesh, mat, tower });
+    }
+  });
+  return out;
+}
+
+export function BlueprintModel({ url, position = [0, 0, 0], rotationY = 0, glow = false, visible = true, xray = false, name, ghost = false, clipPlane, reveal }: Props) {
   const { scene } = useGLTF(url, false, true);
-  const object = useMemo(() => toBlueprint(scene.clone(true), glow), [scene, glow]);
+  const built = useMemo(() => build(scene, reveal), [scene, reveal]);
+  const anim = useRef({ glow: spring(glow ? 1 : 0), fade: spring(visible ? 1 : 0), ghost: spring(ghost ? 1 : 0), dirty: true });
+
   useEffect(() => {
-    object.traverse((o) => { if (o.userData.tl_tier === "Xray") o.visible = xray; });
-  }, [object, xray]);
+    built.root.traverse((o) => { if (o.userData.tl_tier === "Xray") o.visible = xray; });
+  }, [built, xray]);
   useEffect(() => {
-    object.traverse((o) => {
+    built.root.traverse((o) => {
       const mat = (o as THREE.Mesh).material as THREE.Material | undefined;
-      if (!mat) return;
-      mat.clippingPlanes = clipPlane ? [clipPlane] : null;
-      const tower = typeof o.userData.tl_part === "string" && o.userData.tl_part.endsWith("_Tower");
-      if (!tower) return;
-      if (o.userData.tl_role === "fill") o.visible = !ghost;
-      else if (o.userData.tl_tier !== "Xray") {
-        const lm = mat as THREE.Material & { opacity: number };
-        lm.transparent = ghost;
-        lm.opacity = ghost ? 0.16 : 1;
-        lm.depthWrite = !ghost;
-        lm.needsUpdate = true;
-      }
+      if (mat) mat.clippingPlanes = clipPlane ? [clipPlane] : null;
     });
-  }, [object, ghost, clipPlane]);
-  return <primitive object={object} position={position} rotation-y={rotationY} name={name} />;
+  }, [built, clipPlane]);
+  useEffect(() => { anim.current.dirty = true; }, [built, glow, visible, ghost]);
+
+  const rootRef = useRef<THREE.Object3D>(null);
+  useFrame((_, rawDt) => {
+    const a = anim.current, dt = Math.min(rawDt, 1 / 20), root = rootRef.current;
+    if (!a.dirty || !root) return;
+    const b = root.userData.tlBuilt as Built;
+    const m1 = smoothDamp(a.glow, glow ? 1 : 0, 0.45, dt);
+    const m2 = smoothDamp(a.fade, visible ? 1 : 0, 0.35, dt);
+    const m3 = smoothDamp(a.ghost, ghost ? 1 : 0, 0.5, dt);
+    a.dirty = m1 || m2 || m3;
+    const g = a.glow.value, f = a.fade.value, gh = a.ghost.value;
+    root.visible = f > 0.003;
+    for (const m of b.glowMats) m.color.setScalar(0.45 + 0.55 * g);
+    for (const { mat, tower } of b.lines) {
+      const op = f * (tower ? 1 - 0.84 * gh : 1);
+      mat.opacity = op;
+      mat.transparent = op < 0.999;
+      mat.depthWrite = op >= 0.999;
+    }
+    for (const { mesh, mat, tower } of b.fills) {
+      const op = f * (tower ? 1 - gh : 1);
+      mat.opacity = op;
+      mat.transparent = op < 0.999;
+      mat.depthWrite = op >= 0.999;
+      mesh.visible = op > 0.003;
+    }
+  });
+
+  return <primitive ref={rootRef} object={built.root} position={position} rotation-y={rotationY} name={name} />;
 }
 
 export const MODEL_BASE = "/models/";
