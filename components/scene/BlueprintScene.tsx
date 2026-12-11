@@ -1,6 +1,7 @@
 "use client";
 
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as THREE from "three";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { MapControls, useGLTF } from "@react-three/drei";
 import { Bloom, EffectComposer } from "@react-three/postprocessing";
@@ -16,7 +17,13 @@ import { SmoothScroll } from "@/components/sequence/SmoothScroll";
 import { SequenceOverlay } from "@/components/sequence/SequenceOverlay";
 import { useSeqValue } from "@/components/sequence/useSeqValue";
 import { buildKeys, CUES } from "@/lib/sequence/timeline";
-import { seq, smooth, TOTAL_VH } from "@/lib/sequence/store";
+import { scroller, seq, smooth, TOTAL_VH } from "@/lib/sequence/store";
+import { UnitTower, type UnitVisual } from "@/components/units/UnitTower";
+import { UnitCamera } from "@/components/units/UnitCamera";
+import { UnitSearchUI, hoverPoint } from "@/components/units/UnitSearchUI";
+import { buildInventory, DEFAULT_FILTERS, matches, type Filters, type Unit } from "@/lib/units/inventory";
+
+const featureFromHash = () => (typeof window === "undefined" ? null : window.location.hash.match(/^#feature-([\w-]+)/)?.[1] ?? null);
 
 const M = (f: string) => MODEL_BASE + f;
 const ALL_MODELS = [
@@ -92,6 +99,48 @@ export default function BlueprintScene() {
     return v === "full" || v === "backbay" || v === "seafront" || v === "horizon" ? v : "hero";
   });
 
+  const [selected, setSelected] = useState<Unit | null>(null);
+  const [hoverId, setHoverId] = useState<number | null>(null);
+  // feature views (opened from the chapter buttons via #feature-<slug>)
+  const [feature, setFeature] = useState<string | null>(featureFromHash);
+  useEffect(() => {
+    const on = () => { setFeature(featureFromHash()); setSelected(null); setHoverId(null); document.body.style.cursor = ""; };
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
+  const unitMode = feature === "inventory" && osm !== undefined;
+  const closeFeature = useCallback(() => {
+    history.replaceState(null, "", window.location.pathname + window.location.search);
+    setFeature(null); setSelected(null); setHoverId(null);
+    document.body.style.cursor = "";
+  }, []);
+  useEffect(() => {
+    if (dev) return;
+    if (unitMode) scroller.current?.stop(); else scroller.current?.start();
+  }, [unitMode, dev]);
+
+  // unit search state
+  const heroRot = osm?.placements.hero.rotationY ?? 0;
+  const heroPos: [number, number, number] = osm?.placements.hero.position ?? [0, 0, 0];
+  const inventory = useMemo(() => buildInventory(heroRot), [heroRot]);
+  const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
+  const matched = useMemo(() => inventory.units.map((u) => matches(u, filters)), [inventory, filters]);
+  const visual = useCallback((u: Unit): UnitVisual => {
+    if (selected) {
+      if (u.floor > selected.floor) return "hidden";
+      if (u.floor === selected.floor) return u.index === selected.index ? "selected" : "hidden";
+    }
+    if (!matched[u.index]) return "dim";
+    return u.index === hoverId ? "hover" : "match";
+  }, [selected, matched, hoverId]);
+  const pickable = useCallback((u: Unit) => matched[u.index] && (!selected || u.floor < selected.floor), [matched, selected]);
+  const onHover = useCallback((u: Unit | null, x: number, y: number) => {
+    hoverPoint.x = x; hoverPoint.y = y;
+    setHoverId((old) => (old === (u?.index ?? null) ? old : u?.index ?? null));
+  }, []);
+  const clipY = unitMode && selected ? inventory.floorY(selected.floor) + 1.3 : 1e6;
+  const clipPlane = useMemo(() => new THREE.Plane(new THREE.Vector3(0, -1, 0), clipY), [clipY]);
+
   const ripple = useRef<RippleState>({ start: null, origin: [0, 0], reach: 1800, duration: 4.8 });
   useEffect(() => { loadOsmScene().then(setOsm).catch(() => setOsm(null)); }, []);
   const sendRipple = () => {
@@ -122,16 +171,24 @@ export default function BlueprintScene() {
           flat
           dpr={[1, 2]}
           gl={{ antialias: true, powerPreference: "high-performance" }}
+          onCreated={({ gl }) => { gl.localClippingEnabled = true; }}
           camera={{ fov: 30, near: 2, far: 40000, position: [650, 1450, 1150] }}
         >
           <color attach="background" args={[SCENE.background]} />
           <LineResolution />
           {dev && <CameraPresets preset={preset} osm={osm} />}
-          {!dev && osm !== undefined && <CameraRig osm={osm} onRipple={osm?.surf ? sendRipple : () => {}} />}
+          {unitMode && <UnitCamera heroPosition={heroPos} rotationY={heroRot} selected={selected} />}
+          {!dev && !unitMode && osm !== undefined && <CameraRig osm={osm} onRipple={osm?.surf ? sendRipple : () => {}} />}
           <Suspense fallback={null}>
             {osm && <OsmLayers osm={osm} layers={layers} />}
             {osm?.surf && <SurfGround osm={osm} ripple={ripple} visible={layers.sea} />}
-            <BlueprintModel url={M("tourlo_hero_v01.glb")} position={hero?.position} rotationY={hero?.rotationY} glow xray={xray} name="hero" />
+            <BlueprintModel url={M("tourlo_hero_v01.glb")} position={hero?.position} rotationY={hero?.rotationY} glow xray={xray} name="hero" ghost={unitMode} clipPlane={clipPlane} />
+            {unitMode && (
+              <UnitTower
+                units={inventory.units} visual={visual} pickable={pickable} selected={selected}
+                onHover={onHover} onSelect={setSelected} position={heroPos} rotationY={heroRot}
+              />
+            )}
             {osm && osm.placements.landmarks.map((l) => {
               const st = landmarkState(l.id, l.category);
               return (
@@ -140,15 +197,15 @@ export default function BlueprintScene() {
                 </group>
               );
             })}
-            {osm && route && (dev ? <RouteLine route={route} /> : connectOn && <RouteLine route={route} progress={routeProgress} />)}
+            {osm && route && !unitMode && (dev ? <RouteLine route={route} /> : connectOn && <RouteLine route={route} progress={routeProgress} />)}
             {osm === null && <SchematicFallback showRoute={dev ? activeRoute !== null : connectOn} />}
           </Suspense>
-          {dev && <MapControls makeDefault enableDamping dampingFactor={0.08} maxPolarAngle={1.42} minDistance={40} maxDistance={16000} target={[-120, 0, -120]} />}
+          {dev && !unitMode && <MapControls makeDefault enableDamping dampingFactor={0.08} maxPolarAngle={1.42} minDistance={40} maxDistance={16000} target={[-120, 0, -120]} />}
           <EffectComposer multisampling={4}>
             <Bloom mipmapBlur intensity={GLOW.bloom.intensity} luminanceThreshold={GLOW.bloom.threshold} luminanceSmoothing={GLOW.bloom.smoothing} radius={GLOW.bloom.radius} />
           </EffectComposer>
         </Canvas>
-        {dev && (
+        {dev && !unitMode && (
           <Hud
             osm={osm} layers={layers} setLayers={setLayers} activeRoute={activeRoute} setActiveRoute={setActiveRoute}
             xray={xray} setXray={setXray} showLandmarks={showLandmarks} setShowLandmarks={setShowLandmarks}
@@ -161,6 +218,7 @@ export default function BlueprintScene() {
           <SmoothScroll />
           <SequenceOverlay
             ready={osm !== undefined}
+            hidden={unitMode}
             categories={categories}
             category={category}
             setCategory={setCategory}
@@ -169,6 +227,15 @@ export default function BlueprintScene() {
           />
           <div aria-hidden style={{ height: `${TOTAL_VH}vh` }} />
         </>
+      )}
+      {unitMode && (
+        <UnitSearchUI
+          units={inventory.units} filters={filters} setFilters={setFilters}
+          matchCount={matched.filter(Boolean).length}
+          selected={selected} setSelected={setSelected}
+          hover={hoverId !== null ? inventory.units[hoverId] : null}
+          onClose={closeFeature} onReset={() => setFilters(DEFAULT_FILTERS)}
+        />
       )}
     </>
   );

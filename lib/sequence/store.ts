@@ -34,4 +34,4 @@ export const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 export const smooth = (a: number, b: number, x: number) => { const u = clamp01((x - a) / (b - a)); return u * u * (3 - 2 * u); };
 
 /** Lenis instance, set by SmoothScroll; the chapter nav uses it to jump. */
-export const scroller: { current: { scrollTo: (y: number, o?: { duration?: number }) => void } | null } = { current: null };
+export const scroller: { current: { scrollTo: (y: number, o?: { duration?: number }) => void; stop: () => void; start: () => void } | null } = { current: null };
