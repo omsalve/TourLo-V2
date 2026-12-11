@@ -56,12 +56,22 @@ export function SequenceOverlay({ ready, hidden = false, categories, category, s
       CHAPTERS.forEach((c, i) => {
         const el = copy.current[i];
         if (!el) return;
-        const u = t - i, [a, b, d, e] = c.show;
-        const v = (a < 0 ? 1 : smooth(a, b, u)) * (1 - smooth(d, e, u)) * (u > -0.2 && u < 1.6 ? 1 : 0);
-        el.style.opacity = v.toFixed(3);
-        el.style.transform = `translate3d(0, ${((1 - v) * (u < (b + d) / 2 ? 28 : -28)).toFixed(1)}px, 0)`;
+        const [a, b, d, e] = c.show;
+        const vis = (u: number) => (a < 0 ? 1 : smooth(a, b, u)) * (1 - smooth(d, e, u)) * (u > -0.2 && u < 1.6 ? 1 : 0);
+        const u0 = t - i, v = vis(u0);
+        // lines arrive one after another (kicker, title, body, actions) and leave in the same order
+        const kids = el.children;
+        let any = 0;
+        for (let k = 0; k < kids.length; k++) {
+          const uk = u0 - k * 0.022, vk = vis(uk), child = kids[k] as HTMLElement;
+          const dir = uk < (b + d) / 2 ? 1 : -1;
+          child.style.opacity = vk.toFixed(3);
+          child.style.transform = `translate3d(0, ${((1 - vk) * dir * (k === 1 ? 26 : 16)).toFixed(1)}px, 0)`;
+          any = Math.max(any, vk);
+        }
+        el.style.opacity = "1";
         el.style.pointerEvents = v > 0.6 ? "auto" : "none";
-        el.style.visibility = v < 0.002 ? "hidden" : "visible";
+        el.style.visibility = any < 0.002 ? "hidden" : "visible";
         side = Math.max(side, c.id === "opening" ? v * 0.9 : v);
       });
       if (scrim.current) scrim.current.style.opacity = side.toFixed(3);
@@ -83,7 +93,7 @@ export function SequenceOverlay({ ready, hidden = false, categories, category, s
 
   const jump = (i: number) => {
     const target = i === 0 ? 0 : i + Math.max(0.5, CHAPTERS[i].show[1]);
-    scroller.current?.scrollTo(timelineToScroll(target, window.innerHeight), { duration: 2.2 });
+    scroller.current?.scrollTo(timelineToScroll(target, window.innerHeight), { duration: 2.4, easing: (u) => (u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2) });
   };
 
   return (
@@ -135,7 +145,7 @@ export function SequenceOverlay({ ready, hidden = false, categories, category, s
               ? "absolute inset-x-6 bottom-[16vh] md:inset-x-10 md:bottom-[14vh]"
               : "absolute inset-x-6 bottom-[12vh] md:bottom-auto md:left-[7vw] md:right-auto md:top-1/2 md:-mt-28 md:max-w-[440px]"
           }
-          style={{ opacity: 0, visibility: "hidden", willChange: "opacity, transform" }}
+          style={{ visibility: "hidden" }}
         >
           <div className="mb-4 font-mono text-[11px] uppercase tracking-[0.3em] text-[#12A8DE]">
             {c.id === "opening" ? c.kicker : `${pad(i)} — ${c.kicker}`}
@@ -190,9 +200,8 @@ export function SequenceOverlay({ ready, hidden = false, categories, category, s
         </div>
       ))}
 
-      <div ref={hint} className="absolute bottom-[6vh] left-1/2 -translate-x-1/2 font-mono text-[10px] uppercase tracking-[0.34em] text-white/45">
-        Scroll
-        <span className="mx-auto mt-3 block h-8 w-px animate-pulse bg-gradient-to-b from-white/50 to-transparent" />
+      <div ref={hint} className="absolute bottom-5 left-1/2 -translate-x-1/2 md:bottom-7 font-mono text-[10px] uppercase tracking-[0.34em] text-white/45">
+        <span className="inline-block animate-pulse">Scroll</span>
       </div>
     </div>
   );
