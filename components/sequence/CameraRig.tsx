@@ -86,7 +86,7 @@ export function CameraRig({ osm, onRipple }: { osm: OsmScene | null; onRipple: (
     const p = sample(keys, t);
 
     // establishing move on load: settle down into the opening frame
-    const intro = s.reduced || !s.intro ? 1 : 1 - Math.pow(1 - Math.min(1, (now - s.start) / 3.6), 3);
+    const intro = s.reduced || !s.intro ? 1 : 1 - Math.pow(1 - Math.min(1, (now - s.start) / 2.0), 3);
     const iw = (1 - intro) * (1 - smooth(0, 0.06, t));
     p.dist *= 1 + 0.85 * iw; p.el += 9 * iw; p.az -= 28 * iw;
 

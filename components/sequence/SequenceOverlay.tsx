@@ -99,7 +99,7 @@ export function SequenceOverlay({ ready, hidden = false, categories, category, s
   return (
     <div className={`pointer-events-none fixed inset-0 z-10 select-none text-[#E6EDF3] transition-opacity duration-700 ${hidden ? "opacity-0 [&_*]:!pointer-events-none" : "opacity-100"}`}>
       {/* veil until the map is in */}
-      <div className={`absolute inset-0 bg-[#0E1116] transition-opacity duration-[1600ms] ease-out ${ready ? "opacity-0" : "opacity-100"}`} />
+      <div className={`absolute inset-0 bg-[#0E1116] transition-opacity duration-[700ms] ease-out ${ready ? "opacity-0" : "opacity-100"}`} />
 
       {/* keeps the copy legible over busy linework */}
       <div ref={scrim} className="absolute inset-y-0 left-0 hidden w-[52vw] bg-gradient-to-r from-[#0E1116]/85 via-[#0E1116]/45 to-transparent md:block" style={{ opacity: 0 }} />
