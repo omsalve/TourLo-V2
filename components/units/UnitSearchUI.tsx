@@ -11,6 +11,7 @@ import { seq } from "@/lib/sequence/store";
 export const hoverPoint = { x: 0, y: 0 };
 
 type Props = {
+  open: boolean;
   units: Unit[];
   filters: Filters;
   setFilters: (f: Filters) => void;
@@ -110,9 +111,38 @@ function Row({ k, v, accent }: { k: string; v: ReactNode; accent?: string }) {
   );
 }
 
-export function UnitSearchUI({ units, filters, setFilters, matchCount, selected, setSelected, hover, onClose, onReset }: Props) {
-  const [shown, setShown] = useState(false);
-  const [open, setOpen] = useState(true); // filter bar on small screens
+/** Number that counts to its new value instead of jumping. */
+function Count({ value }: { value: number }) {
+  const el = useRef<HTMLSpanElement>(null);
+  const from = useRef(value);
+  useEffect(() => {
+    const a = from.current, t0 = performance.now();
+    let raf = 0;
+    const step = (now: number) => {
+      const u = Math.min(1, (now - t0) / 450), k = 1 - Math.pow(1 - u, 3);
+      const v = Math.round(a + (value - a) * k);
+      if (el.current) el.current.textContent = String(v);
+      from.current = v;
+      if (u < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [value]);
+  return <span ref={el}>{value}</span>;
+}
+
+export function UnitSearchUI({ open, units, filters, setFilters, matchCount, selected, setSelected, hover, onClose, onReset }: Props) {
+  const [ready, setReady] = useState(false);
+  const shown = ready && open;
+  // keep the last unit on screen while the card / tag animate out
+  const [lastSelected, setLastSelected] = useState<Unit | null>(selected);
+  if (selected && selected !== lastSelected) setLastSelected(selected);
+  const [lastHover, setLastHover] = useState<Unit | null>(hover);
+  if (hover && hover !== lastHover) setLastHover(hover);
+  const card = selected ?? lastSelected;
+  const tagUnit = hover ?? lastHover;
+  const tagOn = !!hover && hover.index !== selected?.index;
+  const [barOpen, setBarOpen] = useState(true); // filter bar on small screens
   const tag = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let raf = 0;
@@ -120,12 +150,13 @@ export function UnitSearchUI({ units, filters, setFilters, matchCount, selected,
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
   }, []);
-  useEffect(() => { const r = requestAnimationFrame(() => setShown(true)); return () => cancelAnimationFrame(r); }, []);
+  useEffect(() => { const r = requestAnimationFrame(() => setReady(true)); return () => cancelAnimationFrame(r); }, []);
   useEffect(() => {
+    if (!open) return;
     const key = (e: KeyboardEvent) => { if (e.key !== "Escape") return; if (selected) setSelected(null); else onClose(); };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [selected, setSelected, onClose]);
+  }, [open, selected, setSelected, onClose]);
 
   const counts = units.reduce((c, u) => ((c[u.status] += 1), c), { available: 0, reserved: 0, sold: 0 } as Record<Status, number>);
   const set = <K extends keyof Filters>(k: K, v: Filters[K]) => setFilters({ ...filters, [k]: v });
@@ -133,7 +164,7 @@ export function UnitSearchUI({ units, filters, setFilters, matchCount, selected,
   const enter = (d: number) => `transition-all duration-700 ease-[cubic-bezier(.2,.7,.2,1)] ${d ? "delay-150" : ""} ${shown ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4"}`;
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-20 select-none text-[#E6EDF3]">
+    <div className={`pointer-events-none fixed inset-0 z-20 select-none text-[#E6EDF3] ${open ? "" : "[&_*]:!pointer-events-none"}`} aria-hidden={!open}>
       {/* scrims keep the UI legible over the city */}
       <div className={`absolute inset-x-0 top-0 h-64 bg-gradient-to-b from-[#0E1116]/85 via-[#0E1116]/40 to-transparent ${enter(0)}`} />
       <div className={`absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-[#0E1116]/80 to-transparent ${enter(0)}`} />
@@ -161,35 +192,35 @@ export function UnitSearchUI({ units, filters, setFilters, matchCount, selected,
       {/* unit card */}
       <aside
         className={`pointer-events-auto absolute right-5 top-28 w-[300px] rounded-xl ${glass} transition-all duration-500 ease-[cubic-bezier(.2,.7,.2,1)] md:right-8 md:top-32 ${
-          selected ? "translate-x-0 opacity-100" : "pointer-events-none translate-x-6 opacity-0"
+          selected && open ? "translate-x-0 opacity-100" : "pointer-events-none translate-x-6 opacity-0"
         } max-md:inset-x-5 max-md:top-auto max-md:bottom-24 max-md:w-auto`}
       >
-        {selected && (
-          <div className="p-5">
+        {card && (
+          <div key={card.id} className="p-5" style={{ animation: "tl-fade-up 0.5s cubic-bezier(.2,.7,.2,1) both" }}>
             <div className="h-[2px] w-full rounded-full bg-gradient-to-r from-[#0068D6] to-[#12A8DE]" />
             <div className="mt-4 flex items-start justify-between">
               <div>
                 <div className={label}>Unit</div>
-                <div className="mt-1 text-[34px] font-medium leading-none tracking-[-0.03em]">{selected.id}</div>
-                <div className="mt-2 font-mono text-[10px] uppercase tracking-[0.2em] text-white/45">Level {String(selected.floor).padStart(2, "0")} · Type {selected.type === "P" ? "Penthouse" : selected.type}</div>
+                <div className="mt-1 text-[34px] font-medium leading-none tracking-[-0.03em]">{card.id}</div>
+                <div className="mt-2 font-mono text-[10px] uppercase tracking-[0.2em] text-white/45">Level {String(card.floor).padStart(2, "0")} · Type {card.type === "P" ? "Penthouse" : card.type}</div>
               </div>
               <button onClick={() => setSelected(null)} aria-label="Close unit" className="grid h-8 w-8 place-items-center rounded-full border border-white/10 text-white/60 transition-colors hover:border-white/30 hover:text-white">×</button>
             </div>
             <div className="mt-4">
-              <Row k="Area" v={fmtSqft(selected.areaSqft)} />
-              <Row k="Price" v={fmtCr(selected.priceCr)} />
-              <Row k="Bedrooms" v={selected.beds} />
-              <Row k="Bathrooms" v={selected.baths} />
-              <Row k="Facing" v={selected.facing.join(" · ")} />
-              <Row k="Availability" v={STATUS_LABEL[selected.status]} accent={STATUS_HEX[selected.status]} />
+              <Row k="Area" v={fmtSqft(card.areaSqft)} />
+              <Row k="Price" v={fmtCr(card.priceCr)} />
+              <Row k="Bedrooms" v={card.beds} />
+              <Row k="Bathrooms" v={card.baths} />
+              <Row k="Facing" v={card.facing.join(" · ")} />
+              <Row k="Availability" v={STATUS_LABEL[card.status]} accent={STATUS_HEX[card.status]} />
             </div>
             <div className="mt-5 grid grid-cols-2 gap-2">
               {["Media gallery", "360° panorama"].map((t) => (
                 <button key={t} className="rounded-md border border-white/12 py-2.5 font-mono text-[10px] uppercase tracking-[0.18em] text-white/80 transition-colors hover:border-[#12A8DE]/70 hover:bg-[#12A8DE]/10 hover:text-white">{t}</button>
               ))}
             </div>
-            <button className="mt-2 w-full rounded-md bg-gradient-to-r from-[#0068D6] to-[#12A8DE] py-2.5 font-mono text-[10px] uppercase tracking-[0.22em] text-white transition-opacity hover:opacity-90 disabled:opacity-40" disabled={selected.status === "sold"}>
-              {selected.status === "sold" ? "Sold" : "Enquire about this unit"}
+            <button className="mt-2 w-full rounded-md bg-gradient-to-r from-[#0068D6] to-[#12A8DE] py-2.5 font-mono text-[10px] uppercase tracking-[0.22em] text-white transition-opacity hover:opacity-90 disabled:opacity-40" disabled={card.status === "sold"}>
+              {card.status === "sold" ? "Sold" : "Enquire about this unit"}
             </button>
           </div>
         )}
@@ -197,13 +228,15 @@ export function UnitSearchUI({ units, filters, setFilters, matchCount, selected,
 
       {/* hover tag */}
       <div ref={tag} className="pointer-events-none absolute left-0 top-0 z-30">
-        {hover && hover.index !== selected?.index && (
-          <div className="-translate-x-1/2 -translate-y-[calc(100%+14px)] rounded-md border border-white/10 bg-[#0A0E14]/85 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.16em] backdrop-blur-md">
+        {tagUnit && (
+          <div className={`-translate-x-1/2 -translate-y-[calc(100%+14px)] rounded-md transition-[opacity,scale] duration-200 ease-out ${tagOn ? "scale-100 opacity-100" : "scale-95 opacity-0"}`}>
+          <div className="rounded-md border border-white/10 bg-[#0A0E14]/85 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.16em] backdrop-blur-md">
             <div className="flex items-center gap-2 whitespace-nowrap text-white/90">
-              <span className="h-1.5 w-1.5 rounded-full" style={{ background: STATUS_HEX[hover.status] }} />
-              {hover.id} · {hover.beds} BR · {STATUS_LABEL[hover.status]}
+              <span className="h-1.5 w-1.5 rounded-full" style={{ background: STATUS_HEX[tagUnit.status] }} />
+              {tagUnit.id} · {tagUnit.beds} BR · {STATUS_LABEL[tagUnit.status]}
             </div>
-            <div className="mt-1 whitespace-nowrap text-white/50">{fmtSqft(hover.areaSqft)} · {fmtCr(hover.priceCr)}</div>
+            <div className="mt-1 whitespace-nowrap text-white/50">{fmtSqft(tagUnit.areaSqft)} · {fmtCr(tagUnit.priceCr)}</div>
+          </div>
           </div>
         )}
       </div>
@@ -212,15 +245,15 @@ export function UnitSearchUI({ units, filters, setFilters, matchCount, selected,
       <div className={`pointer-events-auto absolute inset-x-3 bottom-3 md:inset-x-8 md:bottom-7 ${enter(120)}`}>
         <div className="mb-3 flex items-end justify-between px-1">
           <div className="flex items-baseline gap-4">
-            <span className="text-[13px] text-white/80"><span className="font-mono text-[#9FDDF7] tabular-nums">{matchCount}</span> of {units.length} homes match</span>
+            <span className="text-[13px] text-white/80"><span className="font-mono text-[#9FDDF7] tabular-nums"><Count value={matchCount} /></span> of {units.length} homes match</span>
             {dirty && <button onClick={onReset} className="font-mono text-[10px] uppercase tracking-[0.22em] text-white/45 underline-offset-4 hover:text-white hover:underline">Reset</button>}
           </div>
           <div className="flex items-center gap-4">
             <span className="hidden font-mono text-[9px] uppercase tracking-[0.22em] text-white/30 md:block">Illustrative inventory · demo project</span>
-            <button onClick={() => setOpen(!open)} className="font-mono text-[10px] uppercase tracking-[0.22em] text-white/60 md:hidden">{open ? "Hide filters" : "Filters"}</button>
+            <button onClick={() => setBarOpen(!barOpen)} className="font-mono text-[10px] uppercase tracking-[0.22em] text-white/60 md:hidden">{barOpen ? "Hide filters" : "Filters"}</button>
           </div>
         </div>
-        <div className={`overflow-x-auto rounded-xl ${glass} ${open ? "" : "max-md:hidden"}`}>
+        <div className={`overflow-x-auto rounded-xl ${glass} ${barOpen ? "" : "max-md:hidden"}`}>
           <div className="flex min-w-[980px] divide-x divide-white/[0.06]">
             <Group title="Area" value={`${filters.area[0].toLocaleString("en-IN")}–${filters.area[1].toLocaleString("en-IN")} sq ft`}>
               <Range min={AREA_RANGE[0]} max={AREA_RANGE[1]} step={50} value={filters.area} onChange={(v) => set("area", v)} />
