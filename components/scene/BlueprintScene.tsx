@@ -18,6 +18,8 @@ import { SequenceOverlay } from "@/components/sequence/SequenceOverlay";
 import { useSeqValue } from "@/components/sequence/useSeqValue";
 import { buildKeys, CUES } from "@/lib/sequence/timeline";
 import { scroller, seq, smooth, TOTAL_VH } from "@/lib/sequence/store";
+import { smoothDamp, spring } from "@/lib/anim";
+import { RevealDriver } from "./RevealDriver";
 import { UnitTower, type UnitVisual } from "@/components/units/UnitTower";
 import { UnitCamera } from "@/components/units/UnitCamera";
 import { UnitSearchUI, hoverPoint } from "@/components/units/UnitSearchUI";
@@ -72,6 +74,19 @@ function SchematicFallback({ showRoute }: { showRoute: boolean }) {
   );
 }
 
+/** Eases the cutaway plane between floors: sweeps down from the crown to an open floor and back up. */
+function ClipAnimator({ plane, target }: { plane: THREE.Plane; target: number | null }) {
+  const sp = useRef(spring(118));
+  useFrame((_, dt) => {
+    const s = sp.current;
+    if (target === null && plane.constant > 1e5) return;
+    if (plane.constant > 1e5) { s.value = 118; s.velocity = 0; }
+    const moving = smoothDamp(s, target ?? 118, 0.55, Math.min(dt, 1 / 20));
+    plane.setComponents(0, -1, 0, target === null && !moving ? 1e6 : s.value);
+  });
+  return null;
+}
+
 const LANDMARK_NAMES: Record<string, string> = {
   bombay_hospital: "Bombay Hospital", wr_hq_churchgate: "Western Railway HQ", churchgate_station: "Churchgate Station",
   eros_cinema: "Eros Cinema", wankhede_stadium: "Wankhede Stadium", cathedral_school: "Cathedral School",
@@ -103,8 +118,13 @@ export default function BlueprintScene() {
   const [hoverId, setHoverId] = useState<number | null>(null);
   // feature views (opened from the chapter buttons via #feature-<slug>)
   const [feature, setFeature] = useState<string | null>(featureFromHash);
+  const [unitsMounted, setUnitsMounted] = useState(() => featureFromHash() === "inventory"); // stays mounted after first open, so exits can animate
   useEffect(() => {
-    const on = () => { setFeature(featureFromHash()); setSelected(null); setHoverId(null); document.body.style.cursor = ""; };
+    const on = () => {
+      const f = featureFromHash();
+      setFeature(f); setSelected(null); setHoverId(null); document.body.style.cursor = "";
+      if (f === "inventory") setUnitsMounted(true);
+    };
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
   }, []);
@@ -127,7 +147,7 @@ export default function BlueprintScene() {
   const matched = useMemo(() => inventory.units.map((u) => matches(u, filters)), [inventory, filters]);
   const visual = useCallback((u: Unit): UnitVisual => {
     if (selected) {
-      if (u.floor > selected.floor) return "hidden";
+      // floors above are hidden by UnitTower as the cutaway plane sweeps past them
       if (u.floor === selected.floor) return u.index === selected.index ? "selected" : "hidden";
     }
     if (!matched[u.index]) return "dim";
@@ -138,8 +158,12 @@ export default function BlueprintScene() {
     hoverPoint.x = x; hoverPoint.y = y;
     setHoverId((old) => (old === (u?.index ?? null) ? old : u?.index ?? null));
   }, []);
-  const clipY = unitMode && selected ? inventory.floorY(selected.floor) + 1.3 : 1e6;
-  const clipPlane = useMemo(() => new THREE.Plane(new THREE.Vector3(0, -1, 0), clipY), [clipY]);
+  const clipTarget = unitMode && selected ? inventory.floorY(selected.floor) + 1.3 : null;
+  const clipPlane = useMemo(() => new THREE.Plane(new THREE.Vector3(0, -1, 0), 1e6), []);
+  const revealCenter = useMemo<[number, number]>(() => [heroPos[0], heroPos[2]], [heroPos[0], heroPos[2]]); // eslint-disable-line react-hooks/exhaustive-deps
+  const revealMax = osm
+    ? Math.max(...[[osm.rect.x0, osm.rect.z0], [osm.rect.x1, osm.rect.z0], [osm.rect.x0, osm.rect.z1], [osm.rect.x1, osm.rect.z1]].map(([x, z]) => Math.hypot(x - heroPos[0], z - heroPos[2])))
+    : 3000;
 
   const ripple = useRef<RippleState>({ start: null, origin: [0, 0], reach: 1800, duration: 4.8 });
   useEffect(() => { loadOsmScene().then(setOsm).catch(() => setOsm(null)); }, []);
@@ -177,27 +201,27 @@ export default function BlueprintScene() {
           <color attach="background" args={[SCENE.background]} />
           <LineResolution />
           {dev && <CameraPresets preset={preset} osm={osm} />}
+          {osm && <RevealDriver center={revealCenter} maxRadius={revealMax} />}
+          <ClipAnimator plane={clipPlane} target={clipTarget} />
           {unitMode && <UnitCamera heroPosition={heroPos} rotationY={heroRot} selected={selected} />}
           {!dev && !unitMode && osm !== undefined && <CameraRig osm={osm} onRipple={osm?.surf ? sendRipple : () => {}} />}
           <Suspense fallback={null}>
             {osm && <OsmLayers osm={osm} layers={layers} />}
             {osm?.surf && <SurfGround osm={osm} ripple={ripple} visible={layers.sea} />}
-            <BlueprintModel url={M("tourlo_hero_v01.glb")} position={hero?.position} rotationY={hero?.rotationY} glow xray={xray} name="hero" ghost={unitMode} clipPlane={clipPlane} />
-            {unitMode && (
+            <BlueprintModel url={M("tourlo_hero_v01.glb")} position={hero?.position} rotationY={hero?.rotationY} glow xray={xray} name="hero" ghost={unitMode} clipPlane={clipPlane} reveal="height" />
+            {unitsMounted && (
               <UnitTower
-                units={inventory.units} visual={visual} pickable={pickable} selected={selected}
+                units={inventory.units} active={unitMode} visual={visual} pickable={pickable} selected={selected} clipPlane={clipPlane}
                 onHover={onHover} onSelect={setSelected} position={heroPos} rotationY={heroRot}
               />
             )}
             {osm && osm.placements.landmarks.map((l) => {
               const st = landmarkState(l.id, l.category);
               return (
-                <group key={l.id} visible={st.visible}>
-                  <BlueprintModel name={l.id} url={M(l.model)} position={l.position} rotationY={l.rotationY} glow={st.glow} />
-                </group>
+                <BlueprintModel key={l.id} name={l.id} url={M(l.model)} position={l.position} rotationY={l.rotationY} glow={st.glow} visible={st.visible} reveal="radial" />
               );
             })}
-            {osm && route && !unitMode && (dev ? <RouteLine route={route} /> : connectOn && <RouteLine route={route} progress={routeProgress} />)}
+            {osm && route && !unitMode && (dev ? <RouteLine key={route.to} route={route} /> : connectOn && <RouteLine route={route} progress={routeProgress} />)}
             {osm === null && <SchematicFallback showRoute={dev ? activeRoute !== null : connectOn} />}
           </Suspense>
           {dev && !unitMode && <MapControls makeDefault enableDamping dampingFactor={0.08} maxPolarAngle={1.42} minDistance={40} maxDistance={16000} target={[-120, 0, -120]} />}
@@ -228,8 +252,9 @@ export default function BlueprintScene() {
           <div aria-hidden style={{ height: `${TOTAL_VH}vh` }} />
         </>
       )}
-      {unitMode && (
+      {unitsMounted && (
         <UnitSearchUI
+          open={unitMode}
           units={inventory.units} filters={filters} setFilters={setFilters}
           matchCount={matched.filter(Boolean).length}
           selected={selected} setSelected={setSelected}
