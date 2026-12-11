@@ -4,11 +4,12 @@ import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import earcut from "earcut";
 import { Html } from "@react-three/drei";
-import type { ThreeEvent } from "@react-three/fiber";
+import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { ftIn, STATUS_HEX, TOWER, type P2, type Unit } from "@/lib/units/inventory";
+import { clamp01, easeOutCubic, smoothDamp, spring } from "@/lib/anim";
 
 const STATUS_RGB = Object.fromEntries(Object.entries(STATUS_HEX).map(([k, v]) => [k, new THREE.Color(v)])) as Record<Unit["status"], THREE.Color>;
 const SELECT = new THREE.Color("#7FDcFF");
@@ -85,52 +86,99 @@ function buildVolumes(units: Unit[]) {
   return { fill, depth, lines, triUnit: Uint16Array.from(triUnit), vertUnit: Uint16Array.from(vertUnit), segUnit: Uint16Array.from(segUnit) };
 }
 
-function paint(v: ReturnType<typeof buildVolumes>, units: Unit[], visual: (u: Unit) => UnitVisual) {
-  const fc = v.fill.geometry.getAttribute("color") as THREE.BufferAttribute;
-  const fa = fc.array as Float32Array;
-  const states = units.map((u) => visual(u));
-  // depth index: units that are solid (not hidden, not the open unit)
-  const idx = v.depth.geometry.getIndex()!;
-  const ia = idx.array as Uint32Array;
-  let n = 0;
-  for (let i = 0; i < v.vertUnit.length; i++) { const st = states[v.vertUnit[i]]; if (st !== "hidden" && st !== "selected") ia[n++] = i; }
-  v.depth.geometry.setDrawRange(0, n);
-  idx.needsUpdate = true;
-  const per = units.map((u, k) => {
-    const s = states[k], base = s === "selected" ? SELECT : s === "dim" ? GHOST : STATUS_RGB[u.status];
-    const [kf, kl] = s === "hidden" ? [0, 0] : s === "dim" ? [0.03, 0.12] : s === "match" ? [0.13, 0.55] : s === "hover" ? [0.32, 1.3] : [0.14, 2.4];
-    return { f: base.clone().multiplyScalar(kf), l: base.clone().multiplyScalar(kl) };
-  });
-  for (let i = 0; i < v.vertUnit.length; i++) { const c = per[v.vertUnit[i]].f; fa[i * 3] = c.r; fa[i * 3 + 1] = c.g; fa[i * 3 + 2] = c.b; }
-  fc.needsUpdate = true;
-  const start = v.lines.geometry.getAttribute("instanceColorStart") as unknown as THREE.InterleavedBufferAttribute;
-  const la = start.data.array as Float32Array;
-  for (let i = 0; i < v.segUnit.length; i++) {
-    const c = per[v.segUnit[i]].l;
-    la.set([c.r, c.g, c.b, c.r, c.g, c.b], i * 6);
-  }
-  start.data.needsUpdate = true;
-}
+const LEVELS: Record<UnitVisual, [number, number]> = {
+  hidden: [0, 0], dim: [0.03, 0.12], match: [0.13, 0.55], hover: [0.32, 1.3], selected: [0.14, 2.4],
+};
 
 type Props = {
   units: Unit[];
+  /** false = fade the whole field out (and stop picking) */
+  active: boolean;
   visual: (u: Unit) => UnitVisual;
   pickable: (u: Unit) => boolean;
   selected: Unit | null;
+  /** the cutaway plane; units above its (animated) height are hidden, so the cut sweeps floor by floor */
+  clipPlane: THREE.Plane;
   onHover: (u: Unit | null, x: number, y: number) => void;
   onSelect: (u: Unit) => void;
   position: [number, number, number];
   rotationY: number;
 };
 
-/** The tower as a field of unit volumes, coloured by availability; the selected floor opens as a plan. */
-export function UnitTower({ units, visual, pickable, selected, onHover, onSelect, position, rotationY }: Props) {
+/**
+ * The tower as a field of unit volumes, coloured by availability; the selected floor opens as a plan.
+ * Every change eases: cells rise in floor by floor on entry, recolour smoothly on filter changes,
+ * and vanish floor by floor as the cutaway plane sweeps down to an open floor.
+ */
+export function UnitTower({ units, active, visual, pickable, selected, clipPlane, onHover, onSelect, position, rotationY }: Props) {
   const vol = useMemo(() => buildVolumes(units), [units]);
+  const groupRef = useRef<THREE.Group>(null);
   const hoverRef = useRef<number | null>(null);
-  useEffect(() => { paint(vol, units, visual); }, [vol, units, visual]);
+  const anim = useRef({
+    cur: new Float32Array(units.length * 6), tgt: new Float32Array(units.length * 6),
+    solid: new Uint8Array(units.length).fill(255), activeAt: -1, wasActive: false, moving: true, time: 0,
+  });
+  useEffect(() => { anim.current.moving = true; }, [visual, active, selected]);
   useEffect(() => () => { vol.fill.geometry.dispose(); (vol.fill.material as THREE.Material).dispose(); vol.depth.geometry.dispose(); (vol.depth.material as THREE.Material).dispose(); vol.lines.geometry.dispose(); vol.lines.material.dispose(); }, [vol]);
 
+  useFrame((_, rawDt) => {
+    const a = anim.current, g = groupRef.current, dt = Math.min(rawDt, 1 / 20);
+    a.time += dt;
+    const now = a.time;
+    if (!g) return;
+    if (active && !a.wasActive) { a.activeAt = now; a.moving = true; }
+    a.wasActive = active;
+    const cutting = clipPlane.constant < 1e5;
+    if (cutting) a.moving = true; // follow the sweeping plane
+    if (!a.moving) return;
+
+    // targets
+    let solidChanged = false;
+    for (const u of units) {
+      let st = visual(u);
+      if (cutting && u.y0 > clipPlane.constant - 0.25) st = "hidden";
+      const appear = active ? easeOutCubic(clamp01((now - a.activeAt - 0.25 - u.floor * 0.03) / 0.7)) : 0;
+      const [kf, kl] = LEVELS[st];
+      const base = st === "selected" ? SELECT : st === "dim" ? GHOST : STATUS_RGB[u.status];
+      const o = u.index * 6;
+      a.tgt[o] = base.r * kf * appear; a.tgt[o + 1] = base.g * kf * appear; a.tgt[o + 2] = base.b * kf * appear;
+      a.tgt[o + 3] = base.r * kl * appear; a.tgt[o + 4] = base.g * kl * appear; a.tgt[o + 5] = base.b * kl * appear;
+      const solid = active && appear > 0.05 && st !== "hidden" && st !== "selected" ? 1 : 0;
+      if (solid !== a.solid[u.index]) { a.solid[u.index] = solid; solidChanged = true; }
+    }
+    // ease current colours toward targets
+    const k = 1 - Math.exp(-dt * 9);
+    let delta = 0, total = 0;
+    for (let i = 0; i < a.cur.length; i++) {
+      const d = a.tgt[i] - a.cur[i];
+      a.cur[i] += Math.abs(d) < 1e-4 ? d : d * k;
+      delta = Math.max(delta, Math.abs(d)); total += a.cur[i];
+    }
+    g.visible = total > 1e-3 || active;
+    if (delta < 1e-4 && !cutting && (active ? now - a.activeAt > 2.2 : true)) a.moving = false;
+
+    // write
+    const fc = vol.fill.geometry.getAttribute("color") as THREE.BufferAttribute, fa = fc.array as Float32Array;
+    for (let i = 0; i < vol.vertUnit.length; i++) { const o = vol.vertUnit[i] * 6; fa[i * 3] = a.cur[o]; fa[i * 3 + 1] = a.cur[o + 1]; fa[i * 3 + 2] = a.cur[o + 2]; }
+    fc.needsUpdate = true;
+    const start = vol.lines.geometry.getAttribute("instanceColorStart") as unknown as THREE.InterleavedBufferAttribute;
+    const la = start.data.array as Float32Array;
+    for (let i = 0; i < vol.segUnit.length; i++) {
+      const o = vol.segUnit[i] * 6, j = i * 6;
+      la[j] = la[j + 3] = a.cur[o + 3]; la[j + 1] = la[j + 4] = a.cur[o + 4]; la[j + 2] = la[j + 5] = a.cur[o + 5];
+    }
+    start.data.needsUpdate = true;
+    if (solidChanged) {
+      const idx = vol.depth.geometry.getIndex()!, ia = idx.array as Uint32Array;
+      let n = 0;
+      for (let i = 0; i < vol.vertUnit.length; i++) if (a.solid[vol.vertUnit[i]]) ia[n++] = i;
+      vol.depth.geometry.setDrawRange(0, n);
+      idx.needsUpdate = true;
+    }
+  });
+
   const pick = (e: ThreeEvent<PointerEvent | MouseEvent>) => {
+    if (!active) return null;
     for (const hit of e.intersections) {
       if (hit.object !== vol.fill || hit.faceIndex == null) continue;
       const u = units[vol.triUnit[hit.faceIndex]];
@@ -148,7 +196,7 @@ export function UnitTower({ units, visual, pickable, selected, onHover, onSelect
   };
 
   return (
-    <group position={position} rotation-y={rotationY}>
+    <group ref={groupRef} position={position} rotation-y={rotationY}>
       <primitive
         object={vol.fill}
         onPointerMove={move}
@@ -157,7 +205,7 @@ export function UnitTower({ units, visual, pickable, selected, onHover, onSelect
       />
       <primitive object={vol.depth} />
       <primitive object={vol.lines} />
-      {selected && <FloorPlan units={units.filter((u) => u.floor === selected.floor)} selected={selected} />}
+      {active && selected && <FloorPlan key={selected.id} units={units.filter((u) => u.floor === selected.floor)} selected={selected} />}
     </group>
   );
 }
@@ -190,18 +238,24 @@ function FloorPlan({ units, selected }: { units: Unit[]; selected: Unit }) {
   const y = units[0].y0 - 0.1;
   const H = 1.15; // cut height of the walls
   const built = useMemo(() => {
+    // geometry is built at height 0 inside a group placed at the floor, so the walls can rise from it
     const group = new THREE.Group();
-    group.add(flatMesh(roundedPlate(9.75, 13.75, 3.75), y, PLATE, 1));
+    group.position.y = y;
+    const wallsGroup = new THREE.Group();
+    wallsGroup.scale.y = 0.001;
+    const plates: THREE.MeshBasicMaterial[] = [];
+    const addPlate = (m: THREE.Mesh) => { const mm = m.material as THREE.MeshBasicMaterial; mm.transparent = true; mm.opacity = 0; plates.push(mm); group.add(m); };
+    addPlate(flatMesh(roundedPlate(9.75, 13.75, 3.75), 0, PLATE, 1));
     const wallPos: number[] = [], topSeg: number[] = [], topCol: number[] = [];
     const wall = (a: P2, b: P2, c: THREE.Color) => {
-      wallPos.push(a[0], y, a[1], b[0], y, b[1], b[0], y + H, b[1], a[0], y, a[1], b[0], y + H, b[1], a[0], y + H, a[1]);
-      topSeg.push(a[0], y + H, a[1], b[0], y + H, b[1]);
+      wallPos.push(a[0], 0, a[1], b[0], 0, b[1], b[0], H, b[1], a[0], 0, a[1], b[0], H, b[1], a[0], H, a[1]);
+      topSeg.push(a[0], H, a[1], b[0], H, b[1]);
       topCol.push(c.r, c.g, c.b, c.r, c.g, c.b);
     };
     for (const u of units) {
       const sel = u.id === selected.id;
       const tint = sel ? SELECT : STATUS_RGB[u.status];
-      group.add(flatMesh(u.outline, y + 0.02, PLATE.clone().lerp(tint, sel ? 0.16 : 0.05), 2));
+      addPlate(flatMesh(u.outline, 0.02, PLATE.clone().lerp(tint, sel ? 0.16 : 0.05), 2));
       const edge = sel ? SELECT.clone().multiplyScalar(1.6) : new THREE.Color("#C9D6E2").multiplyScalar(sel ? 1 : 0.55);
       const inner = sel ? new THREE.Color("#E8F3FA") : new THREE.Color("#8EA0B2").multiplyScalar(0.6);
       u.outline.forEach((a, i) => wall(a, u.outline[(i + 1) % u.outline.length], edge));
@@ -232,19 +286,37 @@ function FloorPlan({ units, selected }: { units: Unit[]; selected: Unit }) {
     wg.setAttribute("position", new THREE.Float32BufferAttribute(wallPos, 3));
     const walls = new THREE.Mesh(wg, new THREE.MeshBasicMaterial({ color: WALL, side: THREE.DoubleSide }));
     walls.renderOrder = 3;
-    group.add(walls);
+    wallsGroup.add(walls);
     const lg = new LineSegmentsGeometry();
     lg.setPositions(topSeg);
     lg.setColors(topCol);
     const lm = new LineMaterial({ color: 0xffffff, linewidth: 1.1, worldUnits: false, vertexColors: true, toneMapped: false });
     const tops = new LineSegments2(lg, lm);
     tops.renderOrder = 3;
-    group.add(tops);
-    return group;
+    wallsGroup.add(tops);
+    group.add(wallsGroup);
+    group.userData.tlPlan = { wallsGroup, plates };
+    return { group, wallsGroup, plates };
   }, [units, selected, y]);
 
+  // plate fades in as the cut arrives, then the walls rise
+  const anim = useRef({ t: 0, rise: spring(0.001), done: false });
+  const planRef = useRef<THREE.Group>(null);
+  useFrame((_, rawDt) => {
+    const a = anim.current, g = planRef.current;
+    if (a.done || !g) return;
+    const plan = g.userData.tlPlan as { wallsGroup: THREE.Group; plates: THREE.MeshBasicMaterial[] };
+    a.t += Math.min(rawDt, 1 / 20);
+    const t = a.t;
+    const op = easeOutCubic(clamp01((t - 0.3) / 0.5));
+    for (const m of plan.plates) m.opacity = op;
+    const moving = smoothDamp(a.rise, t > 0.55 ? 1 : 0.001, 0.35, Math.min(rawDt, 1 / 20));
+    plan.wallsGroup.scale.y = Math.max(0.001, a.rise.value);
+    if (op >= 1 && !moving && t > 1) { a.done = true; for (const m of plan.plates) { m.transparent = false; m.opacity = 1; } }
+  });
+
   useEffect(() => () => {
-    built.traverse((o) => {
+    built.group.traverse((o) => {
       const m = o as THREE.Mesh;
       m.geometry?.dispose();
       (Array.isArray(m.material) ? m.material : m.material ? [m.material] : []).forEach((x) => x.dispose());
@@ -253,13 +325,13 @@ function FloorPlan({ units, selected }: { units: Unit[]; selected: Unit }) {
 
   return (
     <>
-      <primitive object={built} />
+      <primitive ref={planRef} object={built.group} />
       {selected.rooms.map((r, i) => {
         const [x0, x1, z0, z1] = r.rect;
         const small = (x1 - x0) * (z1 - z0) < 7;
         return (
           <Html key={i} position={[(x0 + x1) / 2, y + H + 0.3, (z0 + z1) / 2]} center zIndexRange={[20, 0]} style={{ pointerEvents: "none" }}>
-            <div className="whitespace-nowrap text-center font-mono uppercase leading-tight text-[#E8F3FA] [text-shadow:0_1px_6px_rgba(5,10,16,0.9)]">
+            <div style={{ animation: `tl-fade-up 0.7s cubic-bezier(.2,.7,.2,1) ${0.85 + i * 0.07}s both` }} className="whitespace-nowrap text-center font-mono uppercase leading-tight text-[#E8F3FA] [text-shadow:0_1px_6px_rgba(5,10,16,0.9)]">
               <div className={small ? "text-[8px] tracking-[0.14em]" : "text-[9px] tracking-[0.18em]"}>{r.name}</div>
               {!small && <div className="mt-0.5 text-[8px] tracking-[0.1em] text-[#8FD8F7]">{ftIn(x1 - x0)} × {ftIn(z1 - z0)}</div>}
             </div>
